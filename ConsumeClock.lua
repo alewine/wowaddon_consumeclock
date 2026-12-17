@@ -51,13 +51,39 @@ local GetItemCooldownF = Pick(C_Container and C_Container.GetItemCooldown, GetIt
 local GetItemCountF    = Pick(C_Item and C_Item.GetItemCount, GetItemCount)
 local GetItemIconF     = Pick(C_Item and C_Item.GetItemIconByID, GetItemIcon)
 
+-- Secret values: in combat the game hands addons some numbers (cooldown
+-- times, for one) as "secrets". They can be shown but not compared or used
+-- in math; doing so throws an error. Check before touching any of them.
+local IsSecret = issecretvalue or function() return false end
+local function Readable(...)
+	for i = 1, select("#", ...) do
+		if IsSecret((select(i, ...))) then return false end
+	end
+	return true
+end
+
+-- Returns startTime, duration, isActive. isActive (on cooldown or not) stays
+-- readable in combat even when the times are secret.
 local function SpellCooldown(name)
 	if C_Spell and C_Spell.GetSpellCooldown then
 		local info = C_Spell.GetSpellCooldown(name)
-		if info then return info.startTime, info.duration end
+		if info then return info.startTime, info.duration, info.isActive end
 		return nil
 	end
 	if GetSpellCooldown then return GetSpellCooldown(name) end
+end
+
+-- The spell an item casts when used, by name (potions: "Restore Mana").
+local ITEM_SPELLS = { [13443] = "Restore Mana", [13444] = "Restore Mana", [22832] = "Restore Mana",
+	[20520] = "Dark Rune", [12662] = "Demonic Rune" }
+local itemSpellCache = {}
+local function ItemSpellName(id)
+	if itemSpellCache[id] == nil then
+		local get = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+		local name = get and get(id)
+		if name and not IsSecret(name) then itemSpellCache[id] = name end
+	end
+	return itemSpellCache[id] or ITEM_SPELLS[id]
 end
 
 local function SpellIcon(name)
@@ -78,6 +104,7 @@ local function FindBuff(name)
 			if not n then return nil end
 			auraName, expiration = n, exp
 		end
+		if IsSecret(auraName) or IsSecret(expiration) then return 0 end -- unreadable: hide it
 		if auraName == name then return expiration or 0 end
 	end
 end
@@ -123,9 +150,41 @@ end
 ----------------------------------------------------------------------
 local function ItemFor(e)
 	for _, id in ipairs(e.ids) do
-		if (GetItemCountF(id) or 0) > 0 then return id, true end
+		local n = GetItemCountF(id)
+		if IsSecret(n) then return id, true end
+		if (n or 0) > 0 then return id, true end
 	end
 	return e.show or e.ids[1], false
+end
+
+-- When did we last see the player use this entry? (from UNIT_SPELLCAST_SUCCEEDED)
+local function LastUse(e)
+	if e.kind == "spell" then return lastCast[e.spell] end
+	local last
+	for _, id in ipairs(e.ids or {}) do
+		local t = lastCast[ItemSpellName(id) or ""]
+		if t and (not last or t > last) then last = t end
+	end
+	return last
+end
+
+-- Cooldown end read from the game while it was readable, per entry label.
+local apiCache = {}
+
+-- Combine what the game says (when readable) with the casts we saw.
+local function CooldownReady(e, now, start, dur, isActive)
+	local key = e.label
+	local castEnd = LastUse(e) and (LastUse(e) + (e.interval or 120))
+	if Readable(start, dur) then
+		if start == nil then return castEnd or now end -- unknown spell: casts only
+		local t = (start > 0 and dur > 1.5) and (start + dur) or now
+		apiCache[key] = t
+		return t
+	end
+	-- Secret (in combat). isActive, if readable, still says ready or not.
+	if isActive == false and not IsSecret(isActive) then return now end
+	local t = math.max(apiCache[key] or now, castEnd or now)
+	return t
 end
 
 -- When is this entry next ready? Absolute time on the Now() clock, or nil to hide it.
@@ -142,18 +201,10 @@ local function ReadyAt(e, now, i)
 	elseif e.kind == "item" then
 		local id = ItemFor(e)
 		local start, dur = GetItemCooldownF(id)
-		if start and start > 0 and dur and dur > 1.5 then t = start + dur else t = now end
+		t = CooldownReady(e, now, start, dur)
 	elseif e.kind == "spell" then
-		local start, dur = SpellCooldown(e.spell)
-		if start and start > 0 and dur and dur > 1.5 then
-			t = start + dur
-		elseif start ~= nil then
-			t = now
-		else
-			-- No cooldown info: count from the last cast we saw.
-			local last = lastCast[e.spell]
-			t = last and (last + (e.interval or 120)) or now
-		end
+		local start, dur, isActive = SpellCooldown(e.spell)
+		t = CooldownReady(e, now, start, dur, isActive)
 	elseif e.kind == "buff" then
 		local exp = FindBuff(e.spell)
 		if not exp then t = now
@@ -483,8 +534,11 @@ function Stop()
 end
 
 local function IsBoss(unit)
-	if not UnitExists(unit) or UnitIsFriend("player", unit) then return false end
-	return UnitClassification(unit) == "worldboss" or UnitLevel(unit) == -1
+	local exists, friend = UnitExists(unit), UnitIsFriend("player", unit)
+	if not Readable(exists, friend) or not exists or friend then return false end
+	local class, level = UnitClassification(unit), UnitLevel(unit)
+	if not Readable(class, level) then return false end
+	return class == "worldboss" or level == -1
 end
 
 local function BossInCombat()
@@ -552,10 +606,10 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		if not inEncounter and not sim then Stop() end
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
 		local unit, _, spellID = ...
-		if unit ~= "player" then return end
+		if not Readable(unit, spellID) or unit ~= "player" then return end
 		local name = (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(spellID))
 			or (GetSpellInfo and GetSpellInfo(spellID))
-		if name then lastCast[name] = GetTime() end
+		if name and not IsSecret(name) then lastCast[name] = GetTime() end
 	end
 end)
 
