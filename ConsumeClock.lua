@@ -29,6 +29,7 @@ local DEFAULTS = {
 	sound = true,
 	window = 150,     -- seconds of future shown on the timeline
 	scale = 1,
+	width = 380,      -- pixels of timeline (the ready box is extra)
 	point = { "CENTER", "UIParent", "CENTER", 0, -180 },
 	entries = DEFAULT_ENTRIES,
 }
@@ -191,7 +192,7 @@ end
 local ICON = 32
 local READY_SLOTS = 4
 local READY_W = READY_SLOTS * (ICON + 4) + 6
-local TRACK_W = 380
+local TRACK_W = 380     -- set from db.width on load and by the width slider
 local HEIGHT = ICON + 22
 local GHOSTS = 2
 
@@ -223,12 +224,18 @@ nowLine:SetPoint("LEFT", frame, "LEFT", READY_W, 0)
 local clock = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 clock:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", 4, 1)
 
--- Tick marks every 30s on the track.
+-- Tick marks on the track: every 15/30/60/120s, whichever keeps the
+-- labels at least 40 pixels apart at the current width.
 local ticks = {}
 local function LayoutTicks()
 	for _, t in ipairs(ticks) do t.tex:Hide(); t.label:Hide() end
+	local pxPerSec = (TRACK_W - ICON / 2 - 6) / db.window
+	local stepS = 120
+	for _, c in ipairs({ 15, 30, 60 }) do
+		if c * pxPerSec >= 40 then stepS = c; break end
+	end
 	local i = 0
-	for s = 30, db.window, 30 do
+	for s = stepS, db.window, stepS do
 		i = i + 1
 		local t = ticks[i]
 		if not t then
@@ -240,7 +247,7 @@ local function LayoutTicks()
 		local x = READY_W + s / db.window * (TRACK_W - ICON / 2 - 6)
 		t.tex:ClearAllPoints(); t.tex:SetPoint("LEFT", frame, "LEFT", x, 0); t.tex:Show()
 		t.label:ClearAllPoints(); t.label:SetPoint("BOTTOM", frame, "BOTTOMLEFT", x, 3)
-		t.label:SetFormattedText("%d:%02d", s / 60, s % 60); t.label:Show()
+		t.label:SetText(string.format("%d:%02d", math.floor(s / 60), s % 60)); t.label:Show()
 	end
 end
 
@@ -485,8 +492,9 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		end
 		frame:ClearAllPoints()
 		frame:SetPoint(unpack(db.point))
+		db.scale = math.max(0.3, math.min(1.2, db.scale)) -- range changed in 0.2
 		frame:SetScale(db.scale)
-		LayoutTicks()
+		ns.ApplyWidth() -- also lays out the ticks
 		ns.ApplyLock()
 		SafeRegister("ENCOUNTER_START")
 		SafeRegister("ENCOUNTER_END")
@@ -532,6 +540,11 @@ function ns.ApplyLock()
 	if db.locked and not fightStart then frame:Hide() else frame:Show() end
 end
 function ns.ApplyScale() frame:SetScale(db.scale) end
+function ns.ApplyWidth()
+	TRACK_W = db.width
+	frame:SetWidth(READY_W + TRACK_W)
+	LayoutTicks()
+end
 function ns.ResetPosition()
 	db.point = { "CENTER", "UIParent", "CENTER", 0, -180 }
 	frame:ClearAllPoints(); frame:SetPoint(unpack(db.point))
