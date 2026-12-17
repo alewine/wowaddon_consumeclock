@@ -2,7 +2,7 @@
 
 A side-scrolling timeline for boss fights. Icons for your consumes and buffs scroll toward a "now" line. When one arrives it is ready: it moves to the ready box, pulses, and plays a sound until you use it.
 
-Defaults: Inner Fire (when missing or under 30s left), Dark Sacrifice, Dark/Demonic Rune, and mana potion (on their real cooldowns).
+Defaults: Inner Focus, Dark Sacrifice, Dark/Demonic Rune, and mana potion, each on its real cooldown. Use one early and the schedule runs from that use. Buffs to keep up (`kind = "buff"`) are also supported.
 
 Starts on a boss pull. Commands: `/cclock start | stop | sim [speed] [manual] | lock | unlock | sound | window <sec> | list | reset`.
 

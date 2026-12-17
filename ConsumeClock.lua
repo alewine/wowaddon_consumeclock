@@ -15,9 +15,10 @@ local ADDON = ...
 -- kind = "buff":  ready when the buff is missing or has under `warn` seconds left.
 --                 `duration` is only used by the simulator.
 -- first: seconds after the pull before the first reminder (skip opener pots).
+--        Using it sooner is fine: the schedule then runs from that use.
 -- interval: used to draw the ghost icons of later uses on the timeline.
 local DEFAULT_ENTRIES = {
-	{ label = "Inner Fire",    kind = "buff",  spell = "Inner Fire", warn = 30, first = 0, duration = 600 },
+	{ label = "Inner Focus",   kind = "spell", spell = "Inner Focus", interval = 180, first = 0 },
 	{ label = "Dark Sacrifice", kind = "spell", spell = "Dark Sacrifice", interval = 120, first = 0 },
 	{ label = "Dark Rune",     kind = "item",  ids = { 20520, 12662 }, interval = 120, first = 60 }, -- Dark / Demonic Rune
 	{ label = "Mana Potion",   kind = "item",  ids = { 22832, 13444, 13443 }, interval = 120, first = 60 }, -- Super / Major / Superior
@@ -169,8 +170,10 @@ local function SimUse(i)
 	if e.kind == "buff" then
 		sim.buffExp[i] = now + (e.duration or 600)
 	else
-		local t = ReadyAt(e, now, i)
-		if t and t > now then return false end -- still on cooldown
+		-- Refuse only a real cooldown. Before its first reminder it can be used
+		-- early, and the schedule then runs from that use.
+		local used = sim.used[i]
+		if used and used + (e.interval or 120) > now then return false end
 		sim.used[i] = now
 	end
 	sim.readySince[i] = nil
@@ -340,7 +343,7 @@ local function Update(self, elapsed)
 				main:SetAlpha(1)
 				main.glow:Hide()
 				local d = t - now
-				main.text:SetText(d < 10 and string.format("%.1f", d) or string.format("%d", d))
+				main.text:SetText(d < 10 and string.format("%.1f", d) or string.format("%d", math.floor(d)))
 				alerted[i] = nil
 			end
 			main:Show()
@@ -423,6 +426,12 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		if ... ~= ADDON then return end
 		ConsumeClockDB = CopyDefaults(DEFAULTS, ConsumeClockDB or {})
 		db = ConsumeClockDB
+		-- v0.1 had Inner Fire as a buff entry; Inner Focus replaces it.
+		for i, e in ipairs(db.entries) do
+			if e.kind == "buff" and e.spell == "Inner Fire" then
+				db.entries[i] = CopyDefaults(DEFAULT_ENTRIES[1], {})
+			end
+		end
 		frame:ClearAllPoints()
 		frame:SetPoint(unpack(db.point))
 		LayoutTicks()
