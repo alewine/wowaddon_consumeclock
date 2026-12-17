@@ -176,7 +176,7 @@ end
 local function EntryTexture(e)
 	if e.kind == "item" then
 		local get = (C_Item and C_Item.GetItemIconByID) or GetItemIcon
-		return get and get(e.ids[1])
+		return get and get(e.show or e.ids[1])
 	end
 	if C_Spell and C_Spell.GetSpellTexture then return C_Spell.GetSpellTexture(e.spell) end
 	return GetSpellTexture and GetSpellTexture(e.spell)

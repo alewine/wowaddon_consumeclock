@@ -2,7 +2,7 @@
 
 A side-scrolling timeline for boss fights. Icons for your consumes and buffs scroll toward a "now" line. When one arrives it is ready: it moves to the ready box, pulses, and plays a sound until you use it.
 
-Defaults: Inner Focus, Dark Sacrifice, Dark/Demonic Rune, and mana potion, each on its real cooldown. Use one early and the schedule runs from that use. Buffs to keep up (`kind = "buff"`) are also supported.
+Defaults: Inner Focus, Dark Sacrifice, Demonic/Dark Rune (Demonic first, since it is soulbound), and mana potion, each on its real cooldown. Use one early and the schedule runs from that use. Buffs to keep up (`kind = "buff"`) are also supported.
 
 Starts on a boss pull. After each fight it prints how long each consume sat ready but unused.
 

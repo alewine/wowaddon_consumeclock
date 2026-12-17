@@ -8,8 +8,9 @@ local ADDON, ns = ...
 ----------------------------------------------------------------------
 -- Defaults
 ----------------------------------------------------------------------
--- kind = "item":  ready when the item's cooldown is up. ids share one cooldown
---                 (any of them works); the first one in your bags sets the icon.
+-- kind = "item":  ready when the item's cooldown is up. ids share one cooldown,
+--                 in order of preference: the first one in your bags sets the
+--                 icon. `show` is the icon when you have none (default ids[1]).
 -- kind = "spell": ready when the spell's cooldown is up. If the client gives no
 --                 cooldown, falls back to `interval` after your last cast.
 -- kind = "buff":  ready when the buff is missing or has under `warn` seconds left.
@@ -20,7 +21,9 @@ local ADDON, ns = ...
 local DEFAULT_ENTRIES = {
 	{ label = "Inner Focus",   kind = "spell", spell = "Inner Focus", interval = 180, first = 0 },
 	{ label = "Dark Sacrifice", kind = "spell", spell = "Dark Sacrifice", interval = 600, first = 0 },
-	{ label = "Dark Rune",     kind = "item",  ids = { 20520, 12662 }, interval = 120, first = 60 }, -- Dark / Demonic Rune
+	-- Demonic Rune first: it is soulbound, so spend it before Dark Runes. The two
+	-- share a cooldown. With neither in your bags the icon shows a Dark Rune.
+	{ label = "Dark Rune",     kind = "item",  ids = { 12662, 20520 }, show = 20520, interval = 120, first = 60 },
 	{ label = "Mana Potion",   kind = "item",  ids = { 22832, 13444, 13443 }, interval = 120, first = 60 }, -- Super / Major / Superior
 }
 
@@ -122,7 +125,7 @@ local function ItemFor(e)
 	for _, id in ipairs(e.ids) do
 		if (GetItemCountF(id) or 0) > 0 then return id, true end
 	end
-	return e.ids[1], false
+	return e.show or e.ids[1], false
 end
 
 -- When is this entry next ready? Absolute time on the Now() clock, or nil to hide it.
@@ -513,6 +516,10 @@ ev:SetScript("OnEvent", function(self, event, ...)
 			end
 			-- v0.1 guessed a 2-minute cooldown; it is 10 minutes.
 			if e.spell == "Dark Sacrifice" and e.interval == 120 then e.interval = 600 end
+			-- v0.2 tried Dark Rune before Demonic Rune; Demonic (soulbound) goes first.
+			if e.kind == "item" and e.ids and e.ids[1] == 20520 and e.ids[2] == 12662 then
+				e.ids = { 12662, 20520 }; e.show = 20520
+			end
 		end
 		frame:ClearAllPoints()
 		frame:SetPoint(unpack(db.point))
