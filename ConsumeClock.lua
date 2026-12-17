@@ -1,6 +1,6 @@
 -- Consume Clock: a side-scrolling timeline of consumes and buffs for boss fights.
 -- Icons scroll right-to-left toward the "now" line. When one arrives, it is
--- ready: it moves into the ready box on the left, pulses, and plays a sound
+-- ready: it moves into the ready box on the left, its border blinks gold, and a sound plays
 -- until you use it.
 
 local ADDON, ns = ...
@@ -189,22 +189,33 @@ end
 ----------------------------------------------------------------------
 -- UI
 ----------------------------------------------------------------------
+-- Look: ElvUI-style flat. Dark bar, 1-pixel black borders, square cropped
+-- icons, a narrow font, and big countdown numbers on the icons.
 local ICON = 32
 local READY_SLOTS = 4
-local READY_W = READY_SLOTS * (ICON + 4) + 6
+local READY_W = READY_SLOTS * (ICON + 4) + 2   -- ready box, left of the now line
 local TRACK_W = 380     -- set from db.width on load and by the width slider
-local HEIGHT = ICON + 22
+local HEIGHT = ICON + 8
 local GHOSTS = 2
+local FONT = "Fonts\\ARIALN.TTF"             -- Arial Narrow ships with the game
+local WHITE = "Interface\\Buttons\\WHITE8X8"
+local GOLD = { 1, 0.82, 0 }
+
+local function Flat(f, r, g, b, a)
+	f:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+	f:SetBackdropColor(r, g, b, a)
+	f:SetBackdropBorderColor(0, 0, 0, 1)
+end
+
+local function Text(parent, size, layer)
+	local fs = parent:CreateFontString(nil, layer or "OVERLAY")
+	fs:SetFont(FONT, size, "OUTLINE")
+	return fs
+end
 
 local frame = CreateFrame("Frame", "ConsumeClockFrame", UIParent, "BackdropTemplate")
 frame:SetSize(READY_W + TRACK_W, HEIGHT)
-frame:SetBackdrop({
-	bgFile = "Interface\\Buttons\\WHITE8X8",
-	edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 12,
-	insets = { left = 3, right = 3, top = 3, bottom = 3 },
-})
-frame:SetBackdropColor(0, 0, 0, 0.55)
-frame:SetBackdropBorderColor(0.4, 0.4, 0.4, 0.9)
+Flat(frame, 0.06, 0.06, 0.06, 0.9)
 frame:SetMovable(true)
 frame:SetClampedToScreen(true)
 frame:RegisterForDrag("LeftButton")
@@ -216,20 +227,38 @@ frame:SetScript("OnDragStop", function(self)
 end)
 frame:Hide()
 
-local nowLine = frame:CreateTexture(nil, "ARTWORK")
-nowLine:SetColorTexture(1, 0.82, 0, 0.9)
-nowLine:SetSize(2, HEIGHT - 6)
-nowLine:SetPoint("LEFT", frame, "LEFT", READY_W, 0)
+-- Second, lighter 1px line outside the black border, as ElvUI draws it.
+local outer = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+outer:SetPoint("TOPLEFT", -1, 1)
+outer:SetPoint("BOTTOMRIGHT", 1, -1)
+outer:SetFrameLevel(math.max(0, frame:GetFrameLevel() - 1))
+outer:SetBackdrop({ edgeFile = WHITE, edgeSize = 1 })
+outer:SetBackdropBorderColor(0.17, 0.17, 0.17, 1)
 
-local clock = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-clock:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", 4, 1)
+local nowLine = frame:CreateTexture(nil, "ARTWORK")
+nowLine:SetColorTexture(1, 1, 1, 1)
+nowLine:SetPoint("TOPLEFT", frame, "TOPLEFT", READY_W, -1)
+nowLine:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", READY_W, 1)
+nowLine:SetWidth(1)
+
+-- Header above the bar: title (or simulator state) left, fight clock right.
+local title = Text(frame, 13)
+title:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", 1, 3)
+title:SetTextColor(0.9, 0.9, 0.9)
+local clock = Text(frame, 13)
+clock:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -1, 3)
+clock:SetTextColor(0.9, 0.9, 0.9)
+
+local function TrackX(dt) -- left edge of an icon dt seconds from now
+	return READY_W + 3 + dt / db.window * (TRACK_W - ICON - 7)
+end
 
 -- Tick marks on the track: every 15/30/60/120s, whichever keeps the
--- labels at least 40 pixels apart at the current width.
+-- labels at least 40 pixels apart at the current width. Labels sit under the bar.
 local ticks = {}
 local function LayoutTicks()
 	for _, t in ipairs(ticks) do t.tex:Hide(); t.label:Hide() end
-	local pxPerSec = (TRACK_W - ICON / 2 - 6) / db.window
+	local pxPerSec = (TRACK_W - ICON - 7) / db.window
 	local stepS = 120
 	for _, c in ipairs({ 15, 30, 60 }) do
 		if c * pxPerSec >= 40 then stepS = c; break end
@@ -239,37 +268,32 @@ local function LayoutTicks()
 		i = i + 1
 		local t = ticks[i]
 		if not t then
-			t = { tex = frame:CreateTexture(nil, "BORDER"), label = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall") }
-			t.tex:SetColorTexture(1, 1, 1, 0.15)
-			t.tex:SetSize(1, HEIGHT - 10)
+			t = { tex = frame:CreateTexture(nil, "BORDER"), label = Text(frame, 12) }
+			t.tex:SetColorTexture(0.15, 0.15, 0.15, 1)
+			t.label:SetTextColor(0.55, 0.55, 0.55)
 			ticks[i] = t
 		end
-		local x = READY_W + s / db.window * (TRACK_W - ICON / 2 - 6)
-		t.tex:ClearAllPoints(); t.tex:SetPoint("LEFT", frame, "LEFT", x, 0); t.tex:Show()
-		t.label:ClearAllPoints(); t.label:SetPoint("BOTTOM", frame, "BOTTOMLEFT", x, 3)
+		local x = TrackX(s) + ICON / 2
+		t.tex:ClearAllPoints()
+		t.tex:SetPoint("TOPLEFT", frame, "TOPLEFT", x, -1)
+		t.tex:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", x, 1)
+		t.tex:SetWidth(1); t.tex:Show()
+		t.label:ClearAllPoints(); t.label:SetPoint("TOP", frame, "BOTTOMLEFT", x, -3)
 		t.label:SetText(string.format("%d:%02d", math.floor(s / 60), s % 60)); t.label:Show()
 	end
 end
 
 local function MakeIcon(parent)
-	local b = CreateFrame("Frame", nil, parent)
+	local b = CreateFrame("Frame", nil, parent, "BackdropTemplate")
 	b:SetSize(ICON, ICON)
 	b:SetFrameLevel(parent:GetFrameLevel() + 5)
+	Flat(b, 0, 0, 0, 1)
 	b.tex = b:CreateTexture(nil, "ARTWORK")
-	b.tex:SetAllPoints()
-	b.tex:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-	b.glow = b:CreateTexture(nil, "OVERLAY")
-	b.glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
-	b.glow:SetBlendMode("ADD")
-	b.glow:SetPoint("CENTER")
-	b.glow:SetSize(ICON * 1.8, ICON * 1.8)
-	b.glow:Hide()
-	-- Text on a higher child so the ADD glow does not cover it.
-	local top = CreateFrame("Frame", nil, b)
-	top:SetAllPoints()
-	top:SetFrameLevel(b:GetFrameLevel() + 2)
-	b.text = top:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
-	b.text:SetPoint("BOTTOM", b, "BOTTOM", 0, 1)
+	b.tex:SetPoint("TOPLEFT", 1, -1)
+	b.tex:SetPoint("BOTTOMRIGHT", -1, 1)
+	b.tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	b.text = Text(b, 17)
+	b.text:SetPoint("CENTER", 1, 0)
 	-- Simulator only: click an icon to "use" it.
 	b:SetScript("OnMouseUp", function(self)
 		if sim and self.index then SimUse(self.index) end
@@ -291,10 +315,6 @@ local function IconsFor(i)
 	return set
 end
 
-local function TrackX(dt)
-	return READY_W + 2 + dt / db.window * (TRACK_W - ICON / 2 - 6)
-end
-
 ----------------------------------------------------------------------
 -- Update loop
 ----------------------------------------------------------------------
@@ -307,14 +327,16 @@ local function Update(self, elapsed)
 	local now = Now()
 	if fightStart then
 		local s = math.floor(now - fightStart)
-		local t = string.format("%d:%02d", math.floor(s / 60), s % 60)
+		clock:SetText(string.format("%d:%02d", math.floor(s / 60), s % 60))
 		if sim then
-			t = string.format("|cffff9900SIM x%g|r  %s  %s", sim.speed, t,
-				sim.auto and "(auto-use)" or "(click icons to use)")
+			title:SetText(string.format("|cffff9900%s x%g|r  %s", sim.replay and "REPLAY" or "SIM", sim.speed,
+				sim.replay and sim.replay.name or (sim.auto and "auto-use" or "click icons to use")))
+		else
+			title:SetText("CONSUMES")
 		end
-		clock:SetText(t)
 	else
-		clock:SetText("not running — /cclock start")
+		title:SetText("CONSUMES")
+		clock:SetText("|cff8c8c8cnot running|r")
 	end
 
 	local dt = lastNow and math.max(0, now - lastNow) or 0
@@ -336,7 +358,7 @@ local function Update(self, elapsed)
 	end
 
 	local readyCount = 0
-	local pulse = 0.55 + 0.45 * math.abs(math.sin(now * 4))
+	local blinkOn = math.floor(GetTime() / 0.45) % 2 == 0 -- ready border blink
 	for i, e in ipairs(db.entries) do
 		local set = IconsFor(i)
 		local t = not e.disabled and ReadyAt(e, now, i) -- disabled entries are hidden
@@ -354,13 +376,14 @@ local function Update(self, elapsed)
 			main:ClearAllPoints()
 			if t <= now then
 				if fightStart then idle[i] = (idle[i] or 0) + dt end
-				-- Ready: park it in the ready box, pulse, alert once.
+				-- Ready: park it in the ready box, blink the border, alert once.
 				readyCount = readyCount + 1
 				local slot = math.min(readyCount, READY_SLOTS)
-				main:SetPoint("LEFT", frame, "LEFT", READY_W - slot * (ICON + 4), 2)
-				main:SetAlpha(pulse)
-				main.glow:Show()
-				main.text:SetText(have and "" or "none")
+				main:SetPoint("LEFT", frame, "LEFT", 4 + (slot - 1) * (ICON + 4), 0)
+				main:SetAlpha(1)
+				if blinkOn then main:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1)
+				else main:SetBackdropBorderColor(0, 0, 0, 1) end
+				main.text:SetText(have and "" or "|cffff5555none|r")
 				if not alerted[i] then
 					alerted[i] = true
 					if db.sound and fightStart then PlaySound(8959, "Master") end -- raid warning
@@ -370,11 +393,12 @@ local function Update(self, elapsed)
 					if GetTime() - sim.readySince[i] >= SIM_AUTO_DELAY then SimUse(i) end
 				end
 			else
-				main:SetPoint("CENTER", frame, "LEFT", TrackX(t - now) + ICON / 2, 2)
+				main:SetPoint("LEFT", frame, "LEFT", TrackX(t - now), 0)
 				main:SetAlpha(1)
-				main.glow:Hide()
+				main:SetBackdropBorderColor(0, 0, 0, 1)
 				local d = t - now
-				main.text:SetText(d < 10 and string.format("%.1f", d) or string.format("%d", math.floor(d)))
+				main.text:SetText(d <= 10 and string.format("|cffffd100%d|r", math.ceil(d))
+					or string.format("%d", math.floor(d)))
 				alerted[i] = nil
 			end
 			main:Show()
@@ -388,10 +412,10 @@ local function Update(self, elapsed)
 					local gh = set.ghosts[g]
 					gh.tex:SetTexture(tex or 134400)
 					gh.tex:SetDesaturated(true)
-					gh:SetAlpha(0.35)
+					gh:SetAlpha(0.3)
 					gh.text:SetText("")
 					gh:ClearAllPoints()
-					gh:SetPoint("CENTER", frame, "LEFT", TrackX(gt - now) + ICON / 2, 2)
+					gh:SetPoint("LEFT", frame, "LEFT", TrackX(gt - now), 0)
 					gh:Show()
 				end
 			end
