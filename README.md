@@ -4,8 +4,14 @@ A side-scrolling timeline for boss fights. Icons for your consumes and buffs scr
 
 Defaults: Inner Focus, Dark Sacrifice, Dark/Demonic Rune, and mana potion, each on its real cooldown. Use one early and the schedule runs from that use. Buffs to keep up (`kind = "buff"`) are also supported.
 
-Starts on a boss pull. Commands: `/cclock start | stop | sim [speed] [manual] | lock | unlock | sound | window <sec> | list | reset`.
+Starts on a boss pull. After each fight it prints how long each consume sat ready but unused.
+
+Commands: `/cclock start | stop | sim [speed] [manual] | replay [n] [speed] | lock | unlock | sound | window <sec> | list | reset`.
 
 ## Simulator
 
 `/cclock sim` runs a fake fight on a sped-up clock (4x by default), so you can watch the timeline without a boss and without spending consumes. Ready icons are used for you after a few seconds. `/cclock sim 8 manual` runs at 8x and waits for you to click each ready icon instead. `/cclock stop` ends it. A real boss pull ends the simulator and starts the real timer.
+
+## Replays
+
+`/cclock replay` lists 19 real boss pulls from Hyjal Summit on Dec 16 2026, taken from Warcraft Logs (`Replays.lua`). `/cclock replay 5` plays one at 8x: icons are used at the second they were used that night, so you can see how long each one sat ready. The summary at the end gives the totals.

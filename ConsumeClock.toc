@@ -6,4 +6,5 @@
 ## Version: 0.1.0
 ## SavedVariablesPerCharacter: ConsumeClockDB
 
+Replays.lua
 ConsumeClock.lua

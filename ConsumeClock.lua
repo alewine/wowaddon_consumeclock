@@ -85,10 +85,14 @@ local fightStart       -- GetTime() of the pull, nil when not running
 local inEncounter = false
 local lastCast = {}    -- spell name -> GetTime() of the player's last cast
 local alerted = {}     -- entry index -> true once its ready alert played
+local idle = {}        -- entry index -> seconds spent ready but unused this fight
+local lastNow          -- Now() at the previous update, for idle time
+local Stop             -- defined below; the update loop ends replays with it
 
 -- Simulator: a fake fight on its own sped-up clock. No boss needed and no
 -- consumes spent. Sim time starts at 0 on the pull.
-local sim              -- nil, or { realStart, speed, auto, used, buffExp, readySince }
+local sim              -- nil, or { realStart, speed, auto, used, buffExp, readySince,
+                       --           replay = { name, dur, uses }, step }
 local SIM_AUTO_DELAY = 2.5   -- real seconds an icon sits ready before auto-use
 
 local function Now()
@@ -305,6 +309,24 @@ local function Update(self, elapsed)
 		clock:SetText("not running — /cclock start")
 	end
 
+	local dt = lastNow and math.max(0, now - lastNow) or 0
+	lastNow = now
+
+	-- Replay: apply the logged uses at their logged times.
+	if sim and sim.replay then
+		local uses = sim.replay.uses
+		while uses[sim.step] and uses[sim.step][1] <= now do
+			local label = uses[sim.step][2]
+			for i, e in ipairs(db.entries) do
+				if e.label == label or e.spell == label then
+					if e.kind == "buff" then sim.buffExp[i] = uses[sim.step][1] + (e.duration or 600)
+					else sim.used[i] = uses[sim.step][1] end
+				end
+			end
+			sim.step = sim.step + 1
+		end
+	end
+
 	local readyCount = 0
 	local pulse = 0.55 + 0.45 * math.abs(math.sin(now * 4))
 	for i, e in ipairs(db.entries) do
@@ -323,6 +345,7 @@ local function Update(self, elapsed)
 			main.tex:SetDesaturated(not have)
 			main:ClearAllPoints()
 			if t <= now then
+				if fightStart then idle[i] = (idle[i] or 0) + dt end
 				-- Ready: park it in the ready box, pulse, alert once.
 				readyCount = readyCount + 1
 				local slot = math.min(readyCount, READY_SLOTS)
@@ -367,7 +390,10 @@ local function Update(self, elapsed)
 		end
 	end
 end
-frame:SetScript("OnUpdate", Update)
+frame:SetScript("OnUpdate", function(self, elapsed)
+	Update(self, elapsed)
+	if sim and sim.replay and Now() >= sim.replay.dur then Stop() end
+end)
 
 ----------------------------------------------------------------------
 -- Start / stop
@@ -376,23 +402,42 @@ local function Start(reason)
 	if sim then sim = nil; fightStart = nil end -- a real pull ends the simulator
 	if fightStart then return end
 	fightStart = GetTime()
+	wipe(idle)
+	lastNow = nil
 	wipe(alerted)
 	frame:Show()
 	if reason then Print("started (" .. reason .. ")") end
 end
 
-local function StartSim(speed, auto)
-	sim = { realStart = GetTime(), speed = speed, auto = auto, used = {}, buffExp = {}, readySince = {} }
+local function MMSS(s) return string.format("%d:%02d", math.floor(s / 60), math.floor(s % 60)) end
+
+-- After a fight: how long each entry sat ready but unused.
+local function Summary()
+	local parts = {}
+	for i, e in ipairs(db.entries) do
+		if (idle[i] or 0) >= 1 then parts[#parts + 1] = e.label .. " " .. MMSS(idle[i]) end
+	end
+	local len = Now() - fightStart
+	Print(string.format("%s fight %s. Ready but unused: %s", sim and (sim.replay and "Replayed" or "Simulated") or "Boss",
+		MMSS(len), #parts > 0 and table.concat(parts, ", ") or "nothing, nice"))
+end
+
+local function StartSim(speed, auto, replay)
+	sim = { realStart = GetTime(), speed = speed, auto = auto, used = {}, buffExp = {}, readySince = {},
+		replay = replay, step = 1 }
 	for i, e in ipairs(db.entries) do
 		-- Start buffs up, with the warning due 15 seconds in.
 		if e.kind == "buff" then sim.buffExp[i] = (e.warn or 30) + 15 end
 	end
 	wipe(alerted)
+	wipe(idle)
+	lastNow = nil
 	fightStart = 0
 	frame:Show()
 end
 
-local function Stop()
+function Stop()
+	if fightStart and Now() - fightStart >= 20 then Summary() end
 	sim = nil
 	fightStart = nil
 	inEncounter = false
@@ -485,6 +530,18 @@ SlashCmdList.CONSUMECLOCK = function(msg)
 		StartSim(speed, not manual)
 		Print(string.format("simulating a fight at %gx speed. %s /cclock stop to end.", speed,
 			manual and "Click a ready icon to use it." or "Ready icons are used after a few seconds."))
+	elseif cmd == "replay" then
+		local list = ConsumeClockReplays or {}
+		local n = tonumber(arg and arg:match("^(%d+)"))
+		if not n or not list[n] then
+			Print("real pulls (Hyjal, Dec 16). /cclock replay <number> [speed], default 8x:")
+			for i, r in ipairs(list) do Print(string.format("%d. %s, %s, %d use%s", i, r.name, MMSS(r.dur), #r.uses, #r.uses == 1 and "" or "s")) end
+			return
+		end
+		local speed = tonumber(arg:match("^%d+%s+([%d%.]+)")) or 8
+		speed = math.max(1, math.min(20, speed))
+		StartSim(speed, false, list[n])
+		Print(string.format("replaying %s at %gx. Icons are used when you used them that night.", list[n].name, speed))
 	elseif cmd == "stop" then
 		Stop(); Print("stopped")
 	elseif cmd == "lock" then
@@ -507,6 +564,6 @@ SlashCmdList.CONSUMECLOCK = function(msg)
 	elseif cmd == "reset" then
 		ConsumeClockDB = nil; Print("settings reset. /reload to apply.")
 	else
-		Print("/cclock start | stop | sim [speed] [manual] | lock | unlock | sound | window <sec> | list | reset")
+		Print("/cclock start | stop | sim [speed] [manual] | replay [n] [speed] | lock | unlock | sound | window <sec> | list | reset")
 	end
 end
