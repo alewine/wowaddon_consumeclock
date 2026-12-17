@@ -435,6 +435,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		frame:ClearAllPoints()
 		frame:SetPoint(unpack(db.point))
 		LayoutTicks()
+		frame:EnableMouse(not db.locked) -- locked: clicks pass through to the game
 		if not db.locked then frame:Show() end
 		SafeRegister("ENCOUNTER_START")
 		SafeRegister("ENCOUNTER_END")
@@ -488,10 +489,11 @@ SlashCmdList.CONSUMECLOCK = function(msg)
 		Stop(); Print("stopped")
 	elseif cmd == "lock" then
 		db.locked = true
+		frame:EnableMouse(false)
 		if not fightStart then frame:Hide() end
 		Print("locked. Shows only during boss fights.")
 	elseif cmd == "unlock" then
-		db.locked = false; frame:Show(); Print("unlocked. Drag to move.")
+		db.locked = false; frame:EnableMouse(true); frame:Show(); Print("unlocked. Drag to move.")
 	elseif cmd == "sound" then
 		db.sound = not db.sound; Print("sound " .. (db.sound and "on" or "off"))
 	elseif cmd == "window" and tonumber(arg) then
