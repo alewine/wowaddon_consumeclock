@@ -1,0 +1,430 @@
+-- Consume Clock: a side-scrolling timeline of consumes and buffs for boss fights.
+-- Icons scroll right-to-left toward the "now" line. When one arrives, it is
+-- ready: it moves into the ready box on the left, pulses, and plays a sound
+-- until you use it.
+
+local ADDON = ...
+
+----------------------------------------------------------------------
+-- Defaults
+----------------------------------------------------------------------
+-- kind = "item":  ready when the item's cooldown is up. ids share one cooldown
+--                 (any of them works); the first one in your bags sets the icon.
+-- kind = "spell": ready when the spell's cooldown is up. If the client gives no
+--                 cooldown, falls back to `interval` after your last cast.
+-- kind = "buff":  ready when the buff is missing or has under `warn` seconds left.
+-- first: seconds after the pull before the first reminder (skip opener pots).
+-- interval: used to draw the ghost icons of later uses on the timeline.
+local DEFAULT_ENTRIES = {
+	{ label = "Inner Fire",    kind = "buff",  spell = "Inner Fire", warn = 30, first = 0 },
+	{ label = "Dark Sacrifice", kind = "spell", spell = "Dark Sacrifice", interval = 120, first = 0 },
+	{ label = "Dark Rune",     kind = "item",  ids = { 20520, 12662 }, interval = 120, first = 60 }, -- Dark / Demonic Rune
+	{ label = "Mana Potion",   kind = "item",  ids = { 22832, 13444, 13443 }, interval = 120, first = 60 }, -- Super / Major / Superior
+}
+
+local DEFAULTS = {
+	locked = false,
+	sound = true,
+	window = 150,     -- seconds of future shown on the timeline
+	point = { "CENTER", "UIParent", "CENTER", 0, -180 },
+	entries = DEFAULT_ENTRIES,
+}
+
+----------------------------------------------------------------------
+-- API compatibility (Forever runs a modern engine; globals may have moved)
+----------------------------------------------------------------------
+local function Pick(...)
+	for i = 1, select("#", ...) do
+		local f = select(i, ...)
+		if f then return f end
+	end
+end
+
+local GetItemCooldownF = Pick(C_Container and C_Container.GetItemCooldown, GetItemCooldown)
+local GetItemCountF    = Pick(C_Item and C_Item.GetItemCount, GetItemCount)
+local GetItemIconF     = Pick(C_Item and C_Item.GetItemIconByID, GetItemIcon)
+
+local function SpellCooldown(name)
+	if C_Spell and C_Spell.GetSpellCooldown then
+		local info = C_Spell.GetSpellCooldown(name)
+		if info then return info.startTime, info.duration end
+		return nil
+	end
+	if GetSpellCooldown then return GetSpellCooldown(name) end
+end
+
+local function SpellIcon(name)
+	if C_Spell and C_Spell.GetSpellTexture then return C_Spell.GetSpellTexture(name) end
+	if GetSpellTexture then return GetSpellTexture(name) end
+end
+
+-- Returns expirationTime (0 = no duration) or nil if the buff is missing.
+local function FindBuff(name)
+	for i = 1, 40 do
+		local auraName, expiration
+		if C_UnitAuras and C_UnitAuras.GetBuffDataByIndex then
+			local a = C_UnitAuras.GetBuffDataByIndex("player", i)
+			if not a then return nil end
+			auraName, expiration = a.name, a.expirationTime
+		else
+			local n, _, _, _, _, exp = UnitBuff("player", i)
+			if not n then return nil end
+			auraName, expiration = n, exp
+		end
+		if auraName == name then return expiration or 0 end
+	end
+end
+
+----------------------------------------------------------------------
+-- State
+----------------------------------------------------------------------
+local db
+local fightStart       -- GetTime() of the pull, nil when not running
+local inEncounter = false
+local lastCast = {}    -- spell name -> GetTime() of the player's last cast
+local alerted = {}     -- entry index -> true once its ready alert played
+
+local function Print(msg)
+	DEFAULT_CHAT_FRAME:AddMessage("|cff66ccffConsume Clock|r: " .. msg)
+end
+
+local function CopyDefaults(src, dst)
+	for k, v in pairs(src) do
+		if dst[k] == nil then
+			dst[k] = type(v) == "table" and CopyDefaults(v, {}) or v
+		end
+	end
+	return dst
+end
+
+----------------------------------------------------------------------
+-- Timeline logic
+----------------------------------------------------------------------
+local function ItemFor(e)
+	for _, id in ipairs(e.ids) do
+		if (GetItemCountF(id) or 0) > 0 then return id, true end
+	end
+	return e.ids[1], false
+end
+
+-- When is this entry next ready? Absolute GetTime(), or nil to hide it.
+local function ReadyAt(e, now)
+	local t
+	if e.kind == "item" then
+		local id = ItemFor(e)
+		local start, dur = GetItemCooldownF(id)
+		if start and start > 0 and dur and dur > 1.5 then t = start + dur else t = now end
+	elseif e.kind == "spell" then
+		local start, dur = SpellCooldown(e.spell)
+		if start and start > 0 and dur and dur > 1.5 then
+			t = start + dur
+		elseif start ~= nil then
+			t = now
+		else
+			-- No cooldown info: count from the last cast we saw.
+			local last = lastCast[e.spell]
+			t = last and (last + (e.interval or 120)) or now
+		end
+	elseif e.kind == "buff" then
+		local exp = FindBuff(e.spell)
+		if not exp then t = now
+		elseif exp == 0 then return nil
+		else t = exp - (e.warn or 30) end
+	end
+	if fightStart then t = math.max(t, fightStart + (e.first or 0)) end
+	return t
+end
+
+local function EntryIcon(e)
+	if e.kind == "item" then
+		local id, have = ItemFor(e)
+		return GetItemIconF(id), have
+	end
+	return SpellIcon(e.spell), true
+end
+
+----------------------------------------------------------------------
+-- UI
+----------------------------------------------------------------------
+local ICON = 32
+local READY_SLOTS = 4
+local READY_W = READY_SLOTS * (ICON + 4) + 6
+local TRACK_W = 380
+local HEIGHT = ICON + 22
+local GHOSTS = 2
+
+local frame = CreateFrame("Frame", "ConsumeClockFrame", UIParent, "BackdropTemplate")
+frame:SetSize(READY_W + TRACK_W, HEIGHT)
+frame:SetBackdrop({
+	bgFile = "Interface\\Buttons\\WHITE8X8",
+	edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 12,
+	insets = { left = 3, right = 3, top = 3, bottom = 3 },
+})
+frame:SetBackdropColor(0, 0, 0, 0.55)
+frame:SetBackdropBorderColor(0.4, 0.4, 0.4, 0.9)
+frame:SetMovable(true)
+frame:SetClampedToScreen(true)
+frame:RegisterForDrag("LeftButton")
+frame:SetScript("OnDragStart", function(self) if not db.locked then self:StartMoving() end end)
+frame:SetScript("OnDragStop", function(self)
+	self:StopMovingOrSizing()
+	local p, _, rp, x, y = self:GetPoint()
+	db.point = { p, "UIParent", rp, x, y }
+end)
+frame:Hide()
+
+local nowLine = frame:CreateTexture(nil, "ARTWORK")
+nowLine:SetColorTexture(1, 0.82, 0, 0.9)
+nowLine:SetSize(2, HEIGHT - 6)
+nowLine:SetPoint("LEFT", frame, "LEFT", READY_W, 0)
+
+local clock = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+clock:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", 4, 1)
+
+-- Tick marks every 30s on the track.
+local ticks = {}
+local function LayoutTicks()
+	for _, t in ipairs(ticks) do t.tex:Hide(); t.label:Hide() end
+	local i = 0
+	for s = 30, db.window, 30 do
+		i = i + 1
+		local t = ticks[i]
+		if not t then
+			t = { tex = frame:CreateTexture(nil, "BORDER"), label = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall") }
+			t.tex:SetColorTexture(1, 1, 1, 0.15)
+			t.tex:SetSize(1, HEIGHT - 10)
+			ticks[i] = t
+		end
+		local x = READY_W + s / db.window * (TRACK_W - ICON / 2 - 6)
+		t.tex:ClearAllPoints(); t.tex:SetPoint("LEFT", frame, "LEFT", x, 0); t.tex:Show()
+		t.label:ClearAllPoints(); t.label:SetPoint("BOTTOM", frame, "BOTTOMLEFT", x, 3)
+		t.label:SetFormattedText("%d:%02d", s / 60, s % 60); t.label:Show()
+	end
+end
+
+local function MakeIcon(parent)
+	local b = CreateFrame("Frame", nil, parent)
+	b:SetSize(ICON, ICON)
+	b:SetFrameLevel(parent:GetFrameLevel() + 5)
+	b.tex = b:CreateTexture(nil, "ARTWORK")
+	b.tex:SetAllPoints()
+	b.tex:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+	b.glow = b:CreateTexture(nil, "OVERLAY")
+	b.glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+	b.glow:SetBlendMode("ADD")
+	b.glow:SetPoint("CENTER")
+	b.glow:SetSize(ICON * 1.8, ICON * 1.8)
+	b.glow:Hide()
+	-- Text on a higher child so the ADD glow does not cover it.
+	local top = CreateFrame("Frame", nil, b)
+	top:SetAllPoints()
+	top:SetFrameLevel(b:GetFrameLevel() + 2)
+	b.text = top:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+	b.text:SetPoint("BOTTOM", b, "BOTTOM", 0, 1)
+	b:Hide()
+	return b
+end
+
+local icons = {}   -- [entryIndex] = { main = icon, ghosts = { icon, icon } }
+local function IconsFor(i)
+	local set = icons[i]
+	if not set then
+		set = { main = MakeIcon(frame), ghosts = {} }
+		for g = 1, GHOSTS do set.ghosts[g] = MakeIcon(frame) end
+		icons[i] = set
+	end
+	return set
+end
+
+local function TrackX(dt)
+	return READY_W + 2 + dt / db.window * (TRACK_W - ICON / 2 - 6)
+end
+
+----------------------------------------------------------------------
+-- Update loop
+----------------------------------------------------------------------
+local elapsedAcc = 0
+local function Update(self, elapsed)
+	elapsedAcc = elapsedAcc + elapsed
+	if elapsedAcc < 0.03 then return end
+	elapsedAcc = 0
+
+	local now = GetTime()
+	if fightStart then
+		local s = now - fightStart
+		clock:SetFormattedText("%d:%02d", s / 60, s % 60)
+	else
+		clock:SetText("not running — /cclock start")
+	end
+
+	local readyCount = 0
+	local pulse = 0.55 + 0.45 * math.abs(math.sin(now * 4))
+	for i, e in ipairs(db.entries) do
+		local set = IconsFor(i)
+		local t = ReadyAt(e, now)
+		local tex, have = EntryIcon(e)
+		local main = set.main
+		for _, g in ipairs(set.ghosts) do g:Hide() end
+
+		if not t or t - now > db.window then
+			main:Hide()
+			alerted[i] = nil
+		else
+			main.tex:SetTexture(tex or 134400)
+			main.tex:SetDesaturated(not have)
+			main:ClearAllPoints()
+			if t <= now then
+				-- Ready: park it in the ready box, pulse, alert once.
+				readyCount = readyCount + 1
+				local slot = math.min(readyCount, READY_SLOTS)
+				main:SetPoint("LEFT", frame, "LEFT", READY_W - slot * (ICON + 4), 2)
+				main:SetAlpha(pulse)
+				main.glow:Show()
+				main.text:SetText(have and "" or "none")
+				if not alerted[i] then
+					alerted[i] = true
+					if db.sound and fightStart then PlaySound(8959, "Master") end -- raid warning
+				end
+			else
+				main:SetPoint("CENTER", frame, "LEFT", TrackX(t - now) + ICON / 2, 2)
+				main:SetAlpha(1)
+				main.glow:Hide()
+				local d = t - now
+				main.text:SetText(d < 10 and string.format("%.1f", d) or string.format("%d", d))
+				alerted[i] = nil
+			end
+			main:Show()
+
+			-- Ghosts: the later uses, if you keep using it on cooldown.
+			if e.interval then
+				local base = math.max(t, now)
+				for g = 1, GHOSTS do
+					local gt = base + g * e.interval
+					if gt - now > db.window then break end
+					local gh = set.ghosts[g]
+					gh.tex:SetTexture(tex or 134400)
+					gh.tex:SetDesaturated(true)
+					gh:SetAlpha(0.35)
+					gh.text:SetText("")
+					gh:ClearAllPoints()
+					gh:SetPoint("CENTER", frame, "LEFT", TrackX(gt - now) + ICON / 2, 2)
+					gh:Show()
+				end
+			end
+		end
+	end
+end
+frame:SetScript("OnUpdate", Update)
+
+----------------------------------------------------------------------
+-- Start / stop
+----------------------------------------------------------------------
+local function Start(reason)
+	if fightStart then return end
+	fightStart = GetTime()
+	wipe(alerted)
+	frame:Show()
+	if reason then Print("started (" .. reason .. ")") end
+end
+
+local function Stop()
+	fightStart = nil
+	inEncounter = false
+	if db.locked then frame:Hide() end
+end
+
+local function IsBoss(unit)
+	if not UnitExists(unit) or UnitIsFriend("player", unit) then return false end
+	return UnitClassification(unit) == "worldboss" or UnitLevel(unit) == -1
+end
+
+local function BossInCombat()
+	if IsBoss("target") or IsBoss("targettarget") or IsBoss("focus") then return true end
+	for i = 1, 5 do if IsBoss("boss" .. i) then return true end end
+	for i = 1, 40 do
+		local u = (IsInRaid() and "raid" or "party") .. i
+		if UnitExists(u) and IsBoss(u .. "target") then return true end
+	end
+	return false
+end
+
+----------------------------------------------------------------------
+-- Events
+----------------------------------------------------------------------
+local ev = CreateFrame("Frame")
+local function SafeRegister(event) pcall(ev.RegisterEvent, ev, event) end
+
+ev:RegisterEvent("ADDON_LOADED")
+ev:SetScript("OnEvent", function(self, event, ...)
+	if event == "ADDON_LOADED" then
+		if ... ~= ADDON then return end
+		ConsumeClockDB = CopyDefaults(DEFAULTS, ConsumeClockDB or {})
+		db = ConsumeClockDB
+		frame:ClearAllPoints()
+		frame:SetPoint(unpack(db.point))
+		LayoutTicks()
+		if not db.locked then frame:Show() end
+		SafeRegister("ENCOUNTER_START")
+		SafeRegister("ENCOUNTER_END")
+		ev:RegisterEvent("PLAYER_REGEN_DISABLED")
+		ev:RegisterEvent("PLAYER_REGEN_ENABLED")
+		ev:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+		self:UnregisterEvent("ADDON_LOADED")
+	elseif event == "ENCOUNTER_START" then
+		local _, name = ...
+		inEncounter = true
+		Start(name)
+	elseif event == "ENCOUNTER_END" then
+		Stop()
+	elseif event == "PLAYER_REGEN_DISABLED" then
+		-- Fallback for clients without encounter events: check for a boss
+		-- now and once more shortly after, when targets have settled.
+		if BossInCombat() then Start("boss pulled") else
+			C_Timer.After(1.5, function()
+				if UnitAffectingCombat("player") and BossInCombat() then Start("boss pulled") end
+			end)
+		end
+	elseif event == "PLAYER_REGEN_ENABLED" then
+		if not inEncounter then Stop() end
+	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+		local unit, _, spellID = ...
+		if unit ~= "player" then return end
+		local name = (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(spellID))
+			or (GetSpellInfo and GetSpellInfo(spellID))
+		if name then lastCast[name] = GetTime() end
+	end
+end)
+
+----------------------------------------------------------------------
+-- Slash commands
+----------------------------------------------------------------------
+SLASH_CONSUMECLOCK1 = "/cclock"
+SLASH_CONSUMECLOCK2 = "/consumeclock"
+SlashCmdList.CONSUMECLOCK = function(msg)
+	local cmd, arg = strsplit(" ", strtrim(msg or ""):lower(), 2)
+	if cmd == "start" then
+		Start("manual")
+	elseif cmd == "stop" then
+		Stop(); Print("stopped")
+	elseif cmd == "lock" then
+		db.locked = true
+		if not fightStart then frame:Hide() end
+		Print("locked. Shows only during boss fights.")
+	elseif cmd == "unlock" then
+		db.locked = false; frame:Show(); Print("unlocked. Drag to move.")
+	elseif cmd == "sound" then
+		db.sound = not db.sound; Print("sound " .. (db.sound and "on" or "off"))
+	elseif cmd == "window" and tonumber(arg) then
+		db.window = math.max(30, math.min(600, tonumber(arg))); LayoutTicks()
+		Print("timeline shows " .. db.window .. " seconds")
+	elseif cmd == "list" then
+		for i, e in ipairs(db.entries) do
+			Print(string.format("%d. %s (%s, first %ds%s)", i, e.label, e.kind, e.first or 0,
+				e.interval and (", every " .. e.interval .. "s") or (", warn " .. (e.warn or 30) .. "s")))
+		end
+	elseif cmd == "reset" then
+		ConsumeClockDB = nil; Print("settings reset. /reload to apply.")
+	else
+		Print("/cclock start | stop | lock | unlock | sound | window <sec> | list | reset")
+	end
+end

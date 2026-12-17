@@ -1,0 +1,9 @@
+## Interface: 16001
+## AllowLoadGameType: camelot
+## Title: Consume Clock
+## Notes: Boss-fight timer that reminds you to use consumes and keep buffs up. /cc
+## Author: Bill
+## Version: 0.1.0
+## SavedVariablesPerCharacter: ConsumeClockDB
+
+ConsumeClock.lua
