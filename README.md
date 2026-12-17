@@ -6,6 +6,8 @@ Defaults: Inner Focus, Dark Sacrifice, Dark/Demonic Rune, and mana potion, each 
 
 Starts on a boss pull. After each fight it prints how long each consume sat ready but unused.
 
+`/cclock` opens the options window: lock and sound, timeline length, bar size, turn each consume on or off, set its first reminder and cooldown, and run simulations or replays.
+
 Commands: `/cclock start | stop | sim [speed] [manual] | replay [n] [speed] | lock | unlock | sound | window <sec> | list | reset`.
 
 ## Simulator

@@ -3,7 +3,7 @@
 -- ready: it moves into the ready box on the left, pulses, and plays a sound
 -- until you use it.
 
-local ADDON = ...
+local ADDON, ns = ...
 
 ----------------------------------------------------------------------
 -- Defaults
@@ -28,6 +28,7 @@ local DEFAULTS = {
 	locked = false,
 	sound = true,
 	window = 150,     -- seconds of future shown on the timeline
+	scale = 1,
 	point = { "CENTER", "UIParent", "CENTER", 0, -180 },
 	entries = DEFAULT_ENTRIES,
 }
@@ -331,7 +332,7 @@ local function Update(self, elapsed)
 	local pulse = 0.55 + 0.45 * math.abs(math.sin(now * 4))
 	for i, e in ipairs(db.entries) do
 		local set = IconsFor(i)
-		local t = ReadyAt(e, now, i)
+		local t = not e.disabled and ReadyAt(e, now, i) -- disabled entries are hidden
 		local tex, have = EntryIcon(e)
 		local main = set.main
 		if main:IsMouseEnabled() ~= (sim ~= nil) then main:EnableMouse(sim ~= nil) end
@@ -484,9 +485,9 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		end
 		frame:ClearAllPoints()
 		frame:SetPoint(unpack(db.point))
+		frame:SetScale(db.scale)
 		LayoutTicks()
-		frame:EnableMouse(not db.locked) -- locked: clicks pass through to the game
-		if not db.locked then frame:Show() end
+		ns.ApplyLock()
 		SafeRegister("ENCOUNTER_START")
 		SafeRegister("ENCOUNTER_END")
 		ev:RegisterEvent("PLAYER_REGEN_DISABLED")
@@ -522,6 +523,27 @@ end)
 ----------------------------------------------------------------------
 -- Slash commands
 ----------------------------------------------------------------------
+----------------------------------------------------------------------
+-- Shared with Config.lua
+----------------------------------------------------------------------
+-- Locked: clicks pass through to the game and the bar shows only in fights.
+function ns.ApplyLock()
+	frame:EnableMouse(not db.locked)
+	if db.locked and not fightStart then frame:Hide() else frame:Show() end
+end
+function ns.ApplyScale() frame:SetScale(db.scale) end
+function ns.ResetPosition()
+	db.point = { "CENTER", "UIParent", "CENTER", 0, -180 }
+	frame:ClearAllPoints(); frame:SetPoint(unpack(db.point))
+end
+function ns.DB() return db end
+function ns.IsRunning() return fightStart ~= nil, sim ~= nil end
+ns.LayoutTicks = LayoutTicks
+ns.StartSim = StartSim
+ns.Stop = function() Stop() end
+ns.MMSS = MMSS
+ns.Print = Print
+
 SLASH_CONSUMECLOCK1 = "/cclock"
 SLASH_CONSUMECLOCK2 = "/consumeclock"
 SlashCmdList.CONSUMECLOCK = function(msg)
@@ -549,13 +571,13 @@ SlashCmdList.CONSUMECLOCK = function(msg)
 		Print(string.format("replaying %s at %gx. Icons are used when you used them that night.", list[n].name, speed))
 	elseif cmd == "stop" then
 		Stop(); Print("stopped")
+	elseif cmd == "" or cmd == "config" or cmd == "options" then
+		ns.ToggleConfig()
 	elseif cmd == "lock" then
-		db.locked = true
-		frame:EnableMouse(false)
-		if not fightStart then frame:Hide() end
+		db.locked = true; ns.ApplyLock()
 		Print("locked. Shows only during boss fights.")
 	elseif cmd == "unlock" then
-		db.locked = false; frame:EnableMouse(true); frame:Show(); Print("unlocked. Drag to move.")
+		db.locked = false; ns.ApplyLock(); Print("unlocked. Drag to move.")
 	elseif cmd == "sound" then
 		db.sound = not db.sound; Print("sound " .. (db.sound and "on" or "off"))
 	elseif cmd == "window" and tonumber(arg) then
@@ -569,6 +591,6 @@ SlashCmdList.CONSUMECLOCK = function(msg)
 	elseif cmd == "reset" then
 		ConsumeClockDB = nil; Print("settings reset. /reload to apply.")
 	else
-		Print("/cclock start | stop | sim [speed] [manual] | replay [n] [speed] | lock | unlock | sound | window <sec> | list | reset")
+		Print("/cclock opens options. Also: start | stop | sim [speed] [manual] | replay [n] [speed] | lock | unlock | sound | window <sec> | list | reset")
 	end
 end
