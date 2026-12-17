@@ -19,7 +19,7 @@ local ADDON = ...
 -- interval: used to draw the ghost icons of later uses on the timeline.
 local DEFAULT_ENTRIES = {
 	{ label = "Inner Focus",   kind = "spell", spell = "Inner Focus", interval = 180, first = 0 },
-	{ label = "Dark Sacrifice", kind = "spell", spell = "Dark Sacrifice", interval = 120, first = 0 },
+	{ label = "Dark Sacrifice", kind = "spell", spell = "Dark Sacrifice", interval = 600, first = 0 },
 	{ label = "Dark Rune",     kind = "item",  ids = { 20520, 12662 }, interval = 120, first = 60 }, -- Dark / Demonic Rune
 	{ label = "Mana Potion",   kind = "item",  ids = { 22832, 13444, 13443 }, interval = 120, first = 60 }, -- Super / Major / Superior
 }
@@ -428,6 +428,9 @@ local function StartSim(speed, auto, replay)
 	for i, e in ipairs(db.entries) do
 		-- Start buffs up, with the warning due 15 seconds in.
 		if e.kind == "buff" then sim.buffExp[i] = (e.warn or 30) + 15 end
+		-- Replay: a cooldown still running from an earlier pull.
+		local left = replay and replay.cd and (replay.cd[e.label] or replay.cd[e.spell])
+		if left and e.kind ~= "buff" then sim.used[i] = left - (e.interval or 120) end
 	end
 	wipe(alerted)
 	wipe(idle)
@@ -476,6 +479,8 @@ ev:SetScript("OnEvent", function(self, event, ...)
 			if e.kind == "buff" and e.spell == "Inner Fire" then
 				db.entries[i] = CopyDefaults(DEFAULT_ENTRIES[1], {})
 			end
+			-- v0.1 guessed a 2-minute cooldown; it is 10 minutes.
+			if e.spell == "Dark Sacrifice" and e.interval == 120 then e.interval = 600 end
 		end
 		frame:ClearAllPoints()
 		frame:SetPoint(unpack(db.point))
