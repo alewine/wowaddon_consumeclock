@@ -13,10 +13,11 @@ local ADDON = ...
 -- kind = "spell": ready when the spell's cooldown is up. If the client gives no
 --                 cooldown, falls back to `interval` after your last cast.
 -- kind = "buff":  ready when the buff is missing or has under `warn` seconds left.
+--                 `duration` is only used by the simulator.
 -- first: seconds after the pull before the first reminder (skip opener pots).
 -- interval: used to draw the ghost icons of later uses on the timeline.
 local DEFAULT_ENTRIES = {
-	{ label = "Inner Fire",    kind = "buff",  spell = "Inner Fire", warn = 30, first = 0 },
+	{ label = "Inner Fire",    kind = "buff",  spell = "Inner Fire", warn = 30, first = 0, duration = 600 },
 	{ label = "Dark Sacrifice", kind = "spell", spell = "Dark Sacrifice", interval = 120, first = 0 },
 	{ label = "Dark Rune",     kind = "item",  ids = { 20520, 12662 }, interval = 120, first = 60 }, -- Dark / Demonic Rune
 	{ label = "Mana Potion",   kind = "item",  ids = { 22832, 13444, 13443 }, interval = 120, first = 60 }, -- Super / Major / Superior
@@ -84,6 +85,16 @@ local inEncounter = false
 local lastCast = {}    -- spell name -> GetTime() of the player's last cast
 local alerted = {}     -- entry index -> true once its ready alert played
 
+-- Simulator: a fake fight on its own sped-up clock. No boss needed and no
+-- consumes spent. Sim time starts at 0 on the pull.
+local sim              -- nil, or { realStart, speed, auto, used, buffExp, readySince }
+local SIM_AUTO_DELAY = 2.5   -- real seconds an icon sits ready before auto-use
+
+local function Now()
+	if sim then return (GetTime() - sim.realStart) * sim.speed end
+	return GetTime()
+end
+
 local function Print(msg)
 	DEFAULT_CHAT_FRAME:AddMessage("|cff66ccffConsume Clock|r: " .. msg)
 end
@@ -107,10 +118,18 @@ local function ItemFor(e)
 	return e.ids[1], false
 end
 
--- When is this entry next ready? Absolute GetTime(), or nil to hide it.
-local function ReadyAt(e, now)
+-- When is this entry next ready? Absolute time on the Now() clock, or nil to hide it.
+local function ReadyAt(e, now, i)
 	local t
-	if e.kind == "item" then
+	if sim then
+		if e.kind == "buff" then
+			local exp = sim.buffExp[i]
+			t = exp and (exp - (e.warn or 30)) or now
+		else
+			local used = sim.used[i]
+			t = used and (used + (e.interval or 120)) or now
+		end
+	elseif e.kind == "item" then
 		local id = ItemFor(e)
 		local start, dur = GetItemCooldownF(id)
 		if start and start > 0 and dur and dur > 1.5 then t = start + dur else t = now end
@@ -138,9 +157,24 @@ end
 local function EntryIcon(e)
 	if e.kind == "item" then
 		local id, have = ItemFor(e)
-		return GetItemIconF(id), have
+		return GetItemIconF(id), have or sim ~= nil
 	end
 	return SpellIcon(e.spell), true
+end
+
+-- Simulator: pretend the player used entry i right now.
+local function SimUse(i)
+	local e = db.entries[i]
+	local now = Now()
+	if e.kind == "buff" then
+		sim.buffExp[i] = now + (e.duration or 600)
+	else
+		local t = ReadyAt(e, now, i)
+		if t and t > now then return false end -- still on cooldown
+		sim.used[i] = now
+	end
+	sim.readySince[i] = nil
+	return true
 end
 
 ----------------------------------------------------------------------
@@ -221,6 +255,11 @@ local function MakeIcon(parent)
 	top:SetFrameLevel(b:GetFrameLevel() + 2)
 	b.text = top:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
 	b.text:SetPoint("BOTTOM", b, "BOTTOM", 0, 1)
+	-- Simulator only: click an icon to "use" it.
+	b:SetScript("OnMouseUp", function(self)
+		if sim and self.index then SimUse(self.index) end
+	end)
+	b:EnableMouse(false)
 	b:Hide()
 	return b
 end
@@ -230,6 +269,7 @@ local function IconsFor(i)
 	local set = icons[i]
 	if not set then
 		set = { main = MakeIcon(frame), ghosts = {} }
+		set.main.index = i
 		for g = 1, GHOSTS do set.ghosts[g] = MakeIcon(frame) end
 		icons[i] = set
 	end
@@ -249,10 +289,15 @@ local function Update(self, elapsed)
 	if elapsedAcc < 0.03 then return end
 	elapsedAcc = 0
 
-	local now = GetTime()
+	local now = Now()
 	if fightStart then
-		local s = now - fightStart
-		clock:SetFormattedText("%d:%02d", s / 60, s % 60)
+		local s = math.floor(now - fightStart)
+		local t = string.format("%d:%02d", math.floor(s / 60), s % 60)
+		if sim then
+			t = string.format("|cffff9900SIM x%g|r  %s  %s", sim.speed, t,
+				sim.auto and "(auto-use)" or "(click icons to use)")
+		end
+		clock:SetText(t)
 	else
 		clock:SetText("not running — /cclock start")
 	end
@@ -261,9 +306,10 @@ local function Update(self, elapsed)
 	local pulse = 0.55 + 0.45 * math.abs(math.sin(now * 4))
 	for i, e in ipairs(db.entries) do
 		local set = IconsFor(i)
-		local t = ReadyAt(e, now)
+		local t = ReadyAt(e, now, i)
 		local tex, have = EntryIcon(e)
 		local main = set.main
+		if main:IsMouseEnabled() ~= (sim ~= nil) then main:EnableMouse(sim ~= nil) end
 		for _, g in ipairs(set.ghosts) do g:Hide() end
 
 		if not t or t - now > db.window then
@@ -284,6 +330,10 @@ local function Update(self, elapsed)
 				if not alerted[i] then
 					alerted[i] = true
 					if db.sound and fightStart then PlaySound(8959, "Master") end -- raid warning
+				end
+				if sim and sim.auto then
+					sim.readySince[i] = sim.readySince[i] or GetTime()
+					if GetTime() - sim.readySince[i] >= SIM_AUTO_DELAY then SimUse(i) end
 				end
 			else
 				main:SetPoint("CENTER", frame, "LEFT", TrackX(t - now) + ICON / 2, 2)
@@ -320,6 +370,7 @@ frame:SetScript("OnUpdate", Update)
 -- Start / stop
 ----------------------------------------------------------------------
 local function Start(reason)
+	if sim then sim = nil; fightStart = nil end -- a real pull ends the simulator
 	if fightStart then return end
 	fightStart = GetTime()
 	wipe(alerted)
@@ -327,7 +378,19 @@ local function Start(reason)
 	if reason then Print("started (" .. reason .. ")") end
 end
 
+local function StartSim(speed, auto)
+	sim = { realStart = GetTime(), speed = speed, auto = auto, used = {}, buffExp = {}, readySince = {} }
+	for i, e in ipairs(db.entries) do
+		-- Start buffs up, with the warning due 15 seconds in.
+		if e.kind == "buff" then sim.buffExp[i] = (e.warn or 30) + 15 end
+	end
+	wipe(alerted)
+	fightStart = 0
+	frame:Show()
+end
+
 local function Stop()
+	sim = nil
 	fightStart = nil
 	inEncounter = false
 	if db.locked then frame:Hide() end
@@ -377,6 +440,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
 	elseif event == "ENCOUNTER_END" then
 		Stop()
 	elseif event == "PLAYER_REGEN_DISABLED" then
+		if sim then return end -- don't let trash pulls end a simulation
 		-- Fallback for clients without encounter events: check for a boss
 		-- now and once more shortly after, when targets have settled.
 		if BossInCombat() then Start("boss pulled") else
@@ -385,7 +449,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
 			end)
 		end
 	elseif event == "PLAYER_REGEN_ENABLED" then
-		if not inEncounter then Stop() end
+		if not inEncounter and not sim then Stop() end
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
 		local unit, _, spellID = ...
 		if unit ~= "player" then return end
@@ -404,6 +468,13 @@ SlashCmdList.CONSUMECLOCK = function(msg)
 	local cmd, arg = strsplit(" ", strtrim(msg or ""):lower(), 2)
 	if cmd == "start" then
 		Start("manual")
+	elseif cmd == "sim" then
+		local manual = arg and arg:find("manual")
+		local speed = tonumber(arg and arg:match("[%d%.]+")) or 4
+		speed = math.max(1, math.min(20, speed))
+		StartSim(speed, not manual)
+		Print(string.format("simulating a fight at %gx speed. %s /cclock stop to end.", speed,
+			manual and "Click a ready icon to use it." or "Ready icons are used after a few seconds."))
 	elseif cmd == "stop" then
 		Stop(); Print("stopped")
 	elseif cmd == "lock" then
@@ -425,6 +496,6 @@ SlashCmdList.CONSUMECLOCK = function(msg)
 	elseif cmd == "reset" then
 		ConsumeClockDB = nil; Print("settings reset. /reload to apply.")
 	else
-		Print("/cclock start | stop | lock | unlock | sound | window <sec> | list | reset")
+		Print("/cclock start | stop | sim [speed] [manual] | lock | unlock | sound | window <sec> | list | reset")
 	end
 end

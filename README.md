@@ -4,4 +4,8 @@ A side-scrolling timeline for boss fights. Icons for your consumes and buffs scr
 
 Defaults: Inner Fire (when missing or under 30s left), Dark Sacrifice, Dark/Demonic Rune, and mana potion (on their real cooldowns).
 
-Starts on a boss pull. Commands: `/cclock start | stop | lock | unlock | sound | window <sec> | list | reset`.
+Starts on a boss pull. Commands: `/cclock start | stop | sim [speed] [manual] | lock | unlock | sound | window <sec> | list | reset`.
+
+## Simulator
+
+`/cclock sim` runs a fake fight on a sped-up clock (4x by default), so you can watch the timeline without a boss and without spending consumes. Ready icons are used for you after a few seconds. `/cclock sim 8 manual` runs at 8x and waits for you to click each ready icon instead. `/cclock stop` ends it. A real boss pull ends the simulator and starts the real timer.
