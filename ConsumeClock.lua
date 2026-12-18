@@ -357,11 +357,34 @@ local function MakeIcon(parent)
 	return b
 end
 
-local icons = {}   -- [entryIndex] = { main = icon, ghosts = { icon, icon } }
+-- "Coming later": a small icon just past the right end of the bar for an
+-- entry that is on its way but beyond the timeline, with the time left.
+local MINI = 18
+local function MakeMini(parent)
+	local b = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+	b:SetSize(MINI, MINI)
+	Flat(b, 0, 0, 0, 1)
+	b.tex = b:CreateTexture(nil, "ARTWORK")
+	b.tex:SetPoint("TOPLEFT", 1, -1)
+	b.tex:SetPoint("BOTTOMRIGHT", -1, 1)
+	b.tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	b.text = Text(b, 11)
+	b.text:SetPoint("LEFT", b, "RIGHT", 2, 0)
+	b.text:SetTextColor(0.75, 0.75, 0.75)
+	b:Hide()
+	return b
+end
+
+local function Later(d) -- 4:12 under ten minutes, 14m beyond
+	if d < 600 then return string.format("%d:%02d", math.floor(d / 60), math.floor(d % 60)) end
+	return string.format("%dm", math.floor(d / 60))
+end
+
+local icons = {}   -- [entryIndex] = { main = icon, ghosts = { icon, icon }, mini = small icon }
 local function IconsFor(i)
 	local set = icons[i]
 	if not set then
-		set = { main = MakeIcon(frame), ghosts = {} }
+		set = { main = MakeIcon(frame), ghosts = {}, mini = MakeMini(frame) }
 		set.main.index = i
 		for g = 1, GHOSTS do set.ghosts[g] = MakeIcon(frame) end
 		icons[i] = set
@@ -412,6 +435,7 @@ local function Update(self, elapsed)
 	end
 
 	local readyCount = 0
+	local later = {}   -- entries past the timeline: { set =, t =, tex =, have = }
 	local blinkOn = math.floor(GetTime() / 0.45) % 2 == 0 -- ready border blink
 	for i, e in ipairs(db.entries) do
 		local set = IconsFor(i)
@@ -420,10 +444,12 @@ local function Update(self, elapsed)
 		local main = set.main
 		if main:IsMouseEnabled() ~= (sim ~= nil) then main:EnableMouse(sim ~= nil) end
 		for _, g in ipairs(set.ghosts) do g:Hide() end
+		set.mini:Hide()
 
 		if not t or t - now > db.window then
 			main:Hide()
 			alerted[i] = nil
+			if t then later[#later + 1] = { set = set, t = t, tex = tex, have = have } end
 		else
 			main.tex:SetTexture(tex or 134400)
 			main.tex:SetDesaturated(not have)
@@ -474,6 +500,20 @@ local function Update(self, elapsed)
 				end
 			end
 		end
+	end
+
+	-- Coming later: soonest at the top, stacked down the right end of the bar.
+	table.sort(later, function(a, b) return a.t < b.t end)
+	for k, l in ipairs(later) do
+		local m = l.set.mini
+		local col, row = math.floor((k - 1) / 2), (k - 1) % 2
+		m.tex:SetTexture(l.tex or 134400)
+		m.tex:SetDesaturated(not l.have)
+		m.text:SetText(Later(l.t - now))
+		m:ClearAllPoints()
+		if row == 0 then m:SetPoint("TOPLEFT", frame, "TOPRIGHT", 4 + col * 52, 0)
+		else m:SetPoint("BOTTOMLEFT", frame, "BOTTOMRIGHT", 4 + col * 52, 0) end
+		m:Show()
 	end
 end
 frame:SetScript("OnUpdate", function(self, elapsed)
