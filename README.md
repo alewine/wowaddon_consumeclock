@@ -4,7 +4,7 @@ A side-scrolling timeline for boss fights. Icons for your consumes and buffs scr
 
 Defaults: Inner Focus, Dark Sacrifice, Demonic/Dark Rune (Demonic first, since it is soulbound), and mana potion, each on its real cooldown. Use one early and the schedule runs from that use. Buffs to keep up (`kind = "buff"`) are also supported.
 
-Starts on a boss pull. After each fight it prints how long each consume sat ready but unused.
+Shows only in dungeons and raids, and is hidden everywhere else (it also shows while the options window is open, so you can move it). Between bosses it sits idle and dimmed, with no blinking or sound. It starts on a boss pull inside the instance. World bosses don't start it. After each fight it prints how long each consume sat ready but unused.
 
 `/cclock` opens the options window: lock and sound, timeline length, bar size and width, turn each consume on or off, set its first reminder and cooldown, and run simulations or replays.
 

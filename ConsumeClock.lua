@@ -136,6 +136,14 @@ local function Print(msg)
 	DEFAULT_CHAT_FRAME:AddMessage("|cff66ccffConsume Clock|r: " .. msg)
 end
 
+-- Dungeons and raids only: the bar is hidden everywhere else.
+local function InGroupInstance()
+	local inInstance, kind = IsInInstance()
+	return inInstance and (kind == "party" or kind == "raid")
+end
+
+local configOpen = false -- set by Config.lua; shows the bar anywhere to move it
+
 local function CopyDefaults(src, dst)
 	for k, v in pairs(src) do
 		if dst[k] == nil then
@@ -413,7 +421,7 @@ local function Update(self, elapsed)
 		end
 	else
 		title:SetText("CONSUMES")
-		clock:SetText("|cff8c8c8cnot running|r")
+		clock:SetText("|cff8c8c8cwaiting for a boss|r")
 	end
 
 	local dt = lastNow and math.max(0, now - lastNow) or 0
@@ -460,8 +468,8 @@ local function Update(self, elapsed)
 				readyCount = readyCount + 1
 				local slot = math.min(readyCount, READY_SLOTS)
 				main:SetPoint("LEFT", frame, "LEFT", 4 + (slot - 1) * (ICON + 4), 0)
-				main:SetAlpha(1)
-				if blinkOn then main:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1)
+				main:SetAlpha(fightStart and 1 or 0.6)
+				if blinkOn and fightStart then main:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1)
 				else main:SetBackdropBorderColor(0, 0, 0, 1) end
 				main.text:SetText(have and "" or "|cffff5555none|r")
 				if not alerted[i] then
@@ -474,7 +482,7 @@ local function Update(self, elapsed)
 				end
 			else
 				main:SetPoint("LEFT", frame, "LEFT", TrackX(t - now), 0)
-				main:SetAlpha(1)
+				main:SetAlpha(fightStart and 1 or 0.6)
 				main:SetBackdropBorderColor(0, 0, 0, 1)
 				local d = t - now
 				main.text:SetText(d <= 10 and string.format("|cffffd100%d|r", math.ceil(d))
@@ -531,7 +539,7 @@ local function Start(reason)
 	wipe(idle)
 	lastNow = nil
 	wipe(alerted)
-	frame:Show()
+	ns.UpdateVisibility()
 	if reason then Print("started (" .. reason .. ")") end
 end
 
@@ -562,7 +570,7 @@ local function StartSim(speed, auto, replay)
 	wipe(idle)
 	lastNow = nil
 	fightStart = 0
-	frame:Show()
+	ns.UpdateVisibility()
 end
 
 function Stop()
@@ -570,7 +578,7 @@ function Stop()
 	sim = nil
 	fightStart = nil
 	inEncounter = false
-	if db.locked then frame:Hide() end
+	ns.UpdateVisibility()
 end
 
 local function IsBoss(unit)
@@ -626,15 +634,23 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		ev:RegisterEvent("PLAYER_REGEN_DISABLED")
 		ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 		ev:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+		ev:RegisterEvent("PLAYER_ENTERING_WORLD")
+		ev:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 		self:UnregisterEvent("ADDON_LOADED")
+	elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+		-- Leaving the instance mid-fight (release, hearth) ends the fight.
+		if fightStart and not sim and not InGroupInstance() then Stop() end
+		ns.UpdateVisibility()
 	elseif event == "ENCOUNTER_START" then
 		local _, name = ...
+		if not InGroupInstance() then return end
 		inEncounter = true
 		Start(name)
 	elseif event == "ENCOUNTER_END" then
 		Stop()
 	elseif event == "PLAYER_REGEN_DISABLED" then
 		if sim then return end -- don't let trash pulls end a simulation
+		if not InGroupInstance() then return end -- world bosses don't count
 		-- Fallback for clients without encounter events: check for a boss
 		-- now and once more shortly after, when targets have settled.
 		if BossInCombat() then Start("boss pulled") else
@@ -659,10 +675,18 @@ end)
 ----------------------------------------------------------------------
 -- Shared with Config.lua
 ----------------------------------------------------------------------
--- Locked: clicks pass through to the game and the bar shows only in fights.
+-- Shown in dungeons and raids (idle between bosses, live on a boss pull),
+-- during a manual start, sim or replay, and while the options are open.
+-- Hidden everywhere else.
+function ns.UpdateVisibility()
+	if not db then return end
+	if fightStart or InGroupInstance() or configOpen then frame:Show() else frame:Hide() end
+end
+function ns.SetConfigOpen(open) configOpen = open; ns.UpdateVisibility() end
+-- Locked: clicks pass through to the game.
 function ns.ApplyLock()
 	frame:EnableMouse(not db.locked)
-	if db.locked and not fightStart then frame:Hide() else frame:Show() end
+	ns.UpdateVisibility()
 end
 function ns.ApplyScale() frame:SetScale(db.scale) end
 function ns.ApplyWidth()
@@ -713,7 +737,7 @@ SlashCmdList.CONSUMECLOCK = function(msg)
 		ns.ToggleConfig()
 	elseif cmd == "lock" then
 		db.locked = true; ns.ApplyLock()
-		Print("locked. Shows only during boss fights.")
+		Print("locked. Clicks pass through.")
 	elseif cmd == "unlock" then
 		db.locked = false; ns.ApplyLock(); Print("unlocked. Drag to move.")
 	elseif cmd == "sound" then

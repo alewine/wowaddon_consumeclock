@@ -106,7 +106,7 @@ end
 -- Bar
 ----------------------------------------------------------------------
 Header("Bar")
-local cbLock = Check("Lock bar (only shows in fights)", PAD, y, function(v)
+local cbLock = Check("Lock bar (clicks pass through)", PAD, y, function(v)
 	ns.DB().locked = v; ns.ApplyLock()
 end)
 local cbSound = Check("Sound when ready", PAD + 250, y, function(v) ns.DB().sound = v end)
@@ -313,7 +313,9 @@ end)
 ----------------------------------------------------------------------
 -- Show / toggle
 ----------------------------------------------------------------------
+panel:SetScript("OnHide", function() ns.SetConfigOpen(false) end)
 panel:SetScript("OnShow", function()
+	ns.SetConfigOpen(true)
 	local db = ns.DB()
 	cbLock:SetChecked(db.locked)
 	cbSound:SetChecked(db.sound)
