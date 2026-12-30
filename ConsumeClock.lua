@@ -1,7 +1,7 @@
 -- Consume Clock: a side-scrolling timeline of consumes and buffs for boss fights.
 -- Icons scroll right-to-left toward the "now" line. When one arrives, it is
--- ready: it moves into the ready box on the left, its border blinks gold, and a sound plays
--- until you use it.
+-- ready: it moves into its spot in the ready box on the left, its border blinks
+-- gold, and a sound plays. Click it there to use it.
 
 local ADDON, ns = ...
 
@@ -18,14 +18,25 @@ local ADDON, ns = ...
 -- first: seconds after the pull before the first reminder (skip opener pots).
 --        Using it sooner is fine: the schedule then runs from that use.
 -- interval: used to draw the ghost icons of later uses on the timeline.
+-- Listed in priority order: the ready box shows them left to right.
 local DEFAULT_ENTRIES = {
-	{ label = "Inner Focus",   kind = "spell", spell = "Inner Focus", interval = 180, first = 0 },
-	{ label = "Dark Sacrifice", kind = "spell", spell = "Dark Sacrifice", interval = 600, first = 0 },
+	{ label = "Mana Potion",   kind = "item",  ids = { 22832, 13444, 13443 }, show = 13444, interval = 120, first = 60 }, -- Super / Major / Superior
 	-- Demonic Rune first: it is soulbound, so spend it before Dark Runes. The two
 	-- share a cooldown. With neither in your bags the icon shows a Dark Rune.
 	{ label = "Dark Rune",     kind = "item",  ids = { 12662, 20520 }, show = 20520, interval = 120, first = 60 },
-	{ label = "Mana Potion",   kind = "item",  ids = { 22832, 13444, 13443 }, interval = 120, first = 60 }, -- Super / Major / Superior
+	{ label = "Inner Focus",   kind = "spell", spell = "Inner Focus", interval = 180, first = 0 },
+	{ label = "Dark Sacrifice", kind = "spell", spell = "Dark Sacrifice", interval = 600, first = 0 },
 }
+
+-- Put saved entries in the default priority order; any others go last, in the
+-- order they were in.
+local function SortEntries(entries)
+	local rank, sorted = {}, {}
+	for i, e in ipairs(DEFAULT_ENTRIES) do rank[e.label] = i end
+	for i, e in ipairs(entries) do sorted[i] = { e = e, k = (rank[e.label] or 100) * 1000 + i } end
+	table.sort(sorted, function(a, b) return a.k < b.k end)
+	for i, s in ipairs(sorted) do entries[i] = s.e end
+end
 
 local DEFAULTS = {
 	locked = false,
@@ -302,12 +313,22 @@ Flat(frame, 0.06, 0.06, 0.06, 0.9)
 frame:SetMovable(true)
 frame:SetClampedToScreen(true)
 frame:RegisterForDrag("LeftButton")
-frame:SetScript("OnDragStart", function(self) if not db.locked then self:StartMoving() end end)
-frame:SetScript("OnDragStop", function(self)
-	self:StopMovingOrSizing()
-	local p, _, rp, x, y = self:GetPoint()
+-- The bar holds secure buttons, so the game blocks moving, resizing, showing or
+-- hiding it in combat. A drag still going when combat starts is ended there.
+local moving = false
+local function EndDrag()
+	if not moving then return end
+	moving = false
+	frame:StopMovingOrSizing()
+	local p, _, rp, x, y = frame:GetPoint()
 	db.point = { p, "UIParent", rp, x, y }
+end
+frame:SetScript("OnDragStart", function(self)
+	if db.locked or InCombatLockdown() then return end
+	moving = true
+	self:StartMoving()
 end)
+frame:SetScript("OnDragStop", EndDrag)
 frame:Hide()
 
 -- Second, lighter 1px line outside the black border, as ElvUI draws it.
@@ -386,6 +407,36 @@ local function MakeIcon(parent)
 	return b
 end
 
+-- Put icons on the timeline. list = { { icon =, x = left edge, i = entry index } }.
+-- Icons that would overlap are fanned like a hand of cards: the soonest (or, at
+-- the same time, the higher priority) in front, the rest peeking out behind it
+-- to the right and a little higher. level = frame level of the front card.
+local FAN_X, FAN_Y = 11, 3
+local function PlaceOnTrack(list, level)
+	table.sort(list, function(a, b)
+		if math.abs(a.x - b.x) > 0.5 then return a.x < b.x end
+		return a.i < b.i
+	end)
+	local maxX = TrackX(db.window)
+	local first = 1
+	while list[first] do
+		-- Find the run of icons that overlap, spreading them as we go.
+		local last = first
+		while list[last + 1] and list[last + 1].x < list[last].x + ICON do
+			last = last + 1
+			list[last].x = math.min(maxX, math.max(list[last].x, list[last - 1].x + FAN_X))
+		end
+		for k = first, last do
+			local l = list[k]
+			local y = (k - (first + last) / 2) * FAN_Y
+			l.icon:SetFrameLevel(math.max(level - 3, level - (k - first)))
+			l.icon:ClearAllPoints()
+			l.icon:SetPoint("LEFT", frame, "LEFT", l.x, math.max(-3, math.min(3, y)))
+		end
+		first = last + 1
+	end
+end
+
 -- "Coming later": a small icon just past the right end of the bar for an
 -- entry that is on its way but beyond the timeline, with the time left.
 local MINI = 18
@@ -419,6 +470,66 @@ local function IconsFor(i)
 		icons[i] = set
 	end
 	return set
+end
+
+----------------------------------------------------------------------
+-- Click to use
+----------------------------------------------------------------------
+-- An invisible secure button sits over each spot in the ready box. Addons can't
+-- move or change these in combat, so every entry keeps one fixed spot.
+local slots = {}       -- entry index -> its spot in the ready box
+local buttons = {}     -- spot -> secure button
+local layoutPending = false -- a change was asked for in combat; apply it after
+
+-- True in combat, and remembers to apply the change when combat ends.
+local function Deferred()
+	if InCombatLockdown() then layoutPending = true; return true end
+	return false
+end
+
+-- Items list every id in order of preference; ones you don't have do nothing.
+-- This way a click still works if you run out of the first one mid-fight.
+local function UseMacro(e)
+	if e.kind ~= "item" then return "/cast " .. e.spell end
+	local lines = {}
+	for i, id in ipairs(e.ids) do lines[i] = "/use item:" .. id end
+	return table.concat(lines, "\n")
+end
+
+local function SlotX(slot) return 4 + (slot - 1) * (ICON + 4) end
+
+local function LayoutButtons(combatStarting)
+	if not db or Deferred() then return end
+	-- Off during a simulation and while the options are open, so a click there
+	-- never spends a real consume.
+	local live = not sim and (not configOpen or (combatStarting and InGroupInstance()))
+	wipe(slots)
+	local n = 0
+	for i, e in ipairs(db.entries) do
+		if not e.disabled then
+			n = n + 1
+			slots[i] = math.min(n, READY_SLOTS)
+			if n <= READY_SLOTS then
+				local b = buttons[n]
+				if not b then
+					b = CreateFrame("Button", "ConsumeClockButton" .. n, frame, "SecureActionButtonTemplate")
+					b:SetSize(ICON, ICON)
+					b:SetPoint("LEFT", frame, "LEFT", SlotX(n), 0)
+					b:SetFrameLevel(frame:GetFrameLevel() + 10)
+					b:RegisterForClicks("LeftButtonUp")
+					b:SetAttribute("useOnKeyDown", false)
+					b:SetAttribute("type", "macro")
+					b.hover = b:CreateTexture(nil, "HIGHLIGHT")
+					b.hover:SetAllPoints()
+					b.hover:SetColorTexture(1, 1, 1, 0.25)
+					buttons[n] = b
+				end
+				b:SetAttribute("macrotext", UseMacro(e))
+				if live then b:Show() else b:Hide() end
+			end
+		end
+	end
+	for k = n + 1, #buttons do buttons[k]:Hide() end
 end
 
 ----------------------------------------------------------------------
@@ -460,8 +571,8 @@ local function Update(self, elapsed)
 		end
 	end
 
-	local readyCount = 0
-	local later = {}   -- entries past the timeline: { set =, t =, tex =, have = }
+	local coming, ghosts = {}, {} -- icons to place on the timeline
+	local later = {}   -- entries past the timeline: { set =, t =, tex = }
 	local blinkOn = math.floor(GetTime() / 0.45) % 2 == 0 -- ready border blink
 	for i, e in ipairs(db.entries) do
 		local set = IconsFor(i)
@@ -473,23 +584,33 @@ local function Update(self, elapsed)
 		for _, g in ipairs(set.ghosts) do g:Hide() end
 		set.mini:Hide()
 
-		if not t or t - now > db.window then
+		if t and not have then
+			-- None in your bags: a gray icon in its spot, with no timeline,
+			-- blink or sound.
+			main.tex:SetTexture(tex or 134400)
+			main.tex:SetDesaturated(true)
+			main:ClearAllPoints()
+			main:SetPoint("LEFT", frame, "LEFT", SlotX(slots[i] or READY_SLOTS), 0)
+			main:SetAlpha(0.6)
+			main:SetBackdropBorderColor(0, 0, 0, 1)
+			main.text:SetText("")
+			main:Show()
+			alerted[i] = nil
+		elseif not t or t - now > db.window then
 			main:Hide()
 			alerted[i] = nil
-			if t then later[#later + 1] = { set = set, t = t, tex = tex, have = have } end
+			if t then later[#later + 1] = { set = set, t = t, tex = tex } end
 		else
 			main.tex:SetTexture(tex or 134400)
-			main.tex:SetDesaturated(not have)
-			main:ClearAllPoints()
+			main.tex:SetDesaturated(false)
 			if t <= now then
-				-- Ready: park it in the ready box, blink the border, alert once.
-				readyCount = readyCount + 1
-				local slot = math.min(readyCount, READY_SLOTS)
-				main:SetPoint("LEFT", frame, "LEFT", 4 + (slot - 1) * (ICON + 4), 0)
+				-- Ready: park it in its spot, blink the border, alert once.
+				main:ClearAllPoints()
+				main:SetPoint("LEFT", frame, "LEFT", SlotX(slots[i] or READY_SLOTS), 0)
 				main:SetAlpha(fightStart and 1 or 0.6)
 				if blinkOn and fightStart then main:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1)
 				else main:SetBackdropBorderColor(0, 0, 0, 1) end
-				main.text:SetText(have and "" or "|cffff5555none|r")
+				main.text:SetText("")
 				if not alerted[i] then
 					alerted[i] = true
 					if db.sound and fightStart then PlaySound(8959, "Master") end -- raid warning
@@ -499,7 +620,7 @@ local function Update(self, elapsed)
 					if GetTime() - sim.readySince[i] >= SIM_AUTO_DELAY then SimUse(i) end
 				end
 			else
-				main:SetPoint("LEFT", frame, "LEFT", TrackX(t - now), 0)
+				coming[#coming + 1] = { icon = main, x = TrackX(t - now), i = i }
 				main:SetAlpha(fightStart and 1 or 0.6)
 				main:SetBackdropBorderColor(0, 0, 0, 1)
 				local d = t - now
@@ -520,13 +641,16 @@ local function Update(self, elapsed)
 					gh.tex:SetDesaturated(true)
 					gh:SetAlpha(0.3)
 					gh.text:SetText("")
-					gh:ClearAllPoints()
-					gh:SetPoint("LEFT", frame, "LEFT", TrackX(gt - now), 0)
+					ghosts[#ghosts + 1] = { icon = gh, x = TrackX(gt - now), i = i }
 					gh:Show()
 				end
 			end
 		end
 	end
+
+	-- Real icons in front of ghosts, and both under the click buttons (+10).
+	PlaceOnTrack(coming, frame:GetFrameLevel() + 9)
+	PlaceOnTrack(ghosts, frame:GetFrameLevel() + 5)
 
 	-- Coming later: soonest at the top, stacked down the right end of the bar.
 	table.sort(later, function(a, b) return a.t < b.t end)
@@ -534,7 +658,6 @@ local function Update(self, elapsed)
 		local m = l.set.mini
 		local col, row = math.floor((k - 1) / 2), (k - 1) % 2
 		m.tex:SetTexture(l.tex or 134400)
-		m.tex:SetDesaturated(not l.have)
 		m.text:SetText(Later(l.t - now))
 		m:ClearAllPoints()
 		if row == 0 then m:SetPoint("TOPLEFT", frame, "TOPRIGHT", 4 + col * 52, 0)
@@ -564,7 +687,7 @@ local function MMSS(s) return string.format("%d:%02d", math.floor(s / 60), math.
 
 -- After a fight: how many times each entry was used, on one chat line. Each
 -- entry has its own color, so no commas are needed. A zero is red.
-local SUMMARY_COLORS = { "ffd100", "66ccff", "c79cff", "7dff9a", "ffa64d", "ff9ad5" }
+local SUMMARY_COLORS = { "7dff9a", "c79cff", "ffd100", "66ccff", "ffa64d", "ff9ad5" }
 local function Summary()
 	local parts = {}
 	for i, e in ipairs(db.entries) do
@@ -576,6 +699,12 @@ local function Summary()
 	end
 	Print((sim and (sim.replay and "Replay " or "Sim ") or "") .. MMSS(Now() - fightStart) .. "  "
 		.. table.concat(parts, "  "))
+end
+
+local function SimBlocked()
+	if not InCombatLockdown() then return false end
+	Print("can't start a simulation in combat")
+	return true
 end
 
 local function StartSim(speed, auto, replay)
@@ -591,6 +720,7 @@ local function StartSim(speed, auto, replay)
 	wipe(alerted)
 	wipe(uses); wipe(useSeen); wipe(wasReady)
 	fightStart = 0
+	LayoutButtons()
 	ns.UpdateVisibility()
 end
 
@@ -599,6 +729,7 @@ function Stop()
 	sim = nil
 	fightStart = nil
 	inEncounter = false
+	LayoutButtons()
 	ns.UpdateVisibility()
 end
 
@@ -612,13 +743,21 @@ ev:RegisterEvent("ADDON_LOADED")
 ev:SetScript("OnEvent", function(self, event, ...)
 	if event == "ADDON_LOADED" then
 		if ... ~= ADDON then return end
-		ConsumeClockDB = CopyDefaults(DEFAULTS, ConsumeClockDB or {})
+		ConsumeClockDB = ConsumeClockDB or {}
 		db = ConsumeClockDB
-		-- v0.1 had Inner Fire as a buff entry; Inner Focus replaces it.
-		for i, e in ipairs(db.entries) do
-			if e.kind == "buff" and e.spell == "Inner Fire" then
-				db.entries[i] = CopyDefaults(DEFAULT_ENTRIES[1], {})
+		if db.entries then
+			-- v0.1 had Inner Fire as a buff entry; Inner Focus replaces it.
+			for i, e in ipairs(db.entries) do
+				if e.kind == "buff" and e.spell == "Inner Fire" then
+					db.entries[i] = { label = "Inner Focus", kind = "spell", spell = "Inner Focus", interval = 180, first = 0 }
+				end
 			end
+			SortEntries(db.entries)
+		end
+		CopyDefaults(DEFAULTS, db)
+		for i, e in ipairs(db.entries) do
+			-- Super Mana Potion (listed first) has no icon on Forever; show Major.
+			if e.label == "Mana Potion" and not e.show then e.show = 13444 end
 			-- v0.1 guessed a 2-minute cooldown; it is 10 minutes.
 			if e.spell == "Dark Sacrifice" and e.interval == 120 then e.interval = 600 end
 			-- v0.2 tried Dark Rune before Demonic Rune; Demonic (soulbound) goes first.
@@ -632,8 +771,10 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		frame:SetScale(db.scale)
 		ns.ApplyWidth() -- also lays out the ticks
 		ns.ApplyLock()
+		LayoutButtons()
 		SafeRegister("ENCOUNTER_START")
 		SafeRegister("ENCOUNTER_END")
+		ev:RegisterEvent("PLAYER_REGEN_DISABLED")
 		ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 		ev:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 		ev:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -652,7 +793,20 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		Start(name)
 	elseif event == "ENCOUNTER_END" then
 		Stop()
+	elseif event == "PLAYER_REGEN_DISABLED" then
+		-- Last moment the bar can change. In an instance, end any simulation so
+		-- the buttons are ready for the fight.
+		EndDrag()
+		if InGroupInstance() then
+			if sim then Stop() end
+			LayoutButtons(true)
+		end
 	elseif event == "PLAYER_REGEN_ENABLED" then
+		if layoutPending then
+			layoutPending = false
+			ns.ApplyScale(); ns.ApplyWidth(); ns.ApplyPosition(); ns.ApplyLock()
+		end
+		LayoutButtons()
 		-- Ends a manual start. Boss fights end with ENCOUNTER_END.
 		if not inEncounter and not sim then Stop() end
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
@@ -675,27 +829,36 @@ end)
 -- Hidden everywhere else.
 function ns.UpdateVisibility()
 	if not db then return end
-	if fightStart or InGroupInstance() or configOpen then frame:Show() else frame:Hide() end
+	local show = fightStart ~= nil or InGroupInstance() or configOpen
+	if show == frame:IsShown() or Deferred() then return end
+	if show then frame:Show() else frame:Hide() end
 end
-function ns.SetConfigOpen(open) configOpen = open; ns.UpdateVisibility() end
--- Locked: clicks pass through to the game.
+function ns.SetConfigOpen(open) configOpen = open; LayoutButtons(); ns.UpdateVisibility() end
+-- Locked: clicks pass through to the game, except on the ready box.
 function ns.ApplyLock()
-	frame:EnableMouse(not db.locked)
+	if not Deferred() then frame:EnableMouse(not db.locked) end
 	ns.UpdateVisibility()
 end
-function ns.ApplyScale() frame:SetScale(db.scale) end
+function ns.ApplyScale() if not Deferred() then frame:SetScale(db.scale) end end
 function ns.ApplyWidth()
+	if Deferred() then return end
 	TRACK_W = db.width
 	frame:SetWidth(READY_W + TRACK_W)
 	LayoutTicks()
 end
+function ns.ApplyPosition()
+	if Deferred() then return end
+	frame:ClearAllPoints(); frame:SetPoint(unpack(db.point))
+end
 function ns.ResetPosition()
 	db.point = { "CENTER", "UIParent", "CENTER", 0, -180 }
-	frame:ClearAllPoints(); frame:SetPoint(unpack(db.point))
+	ns.ApplyPosition()
 end
 function ns.DB() return db end
 function ns.IsRunning() return fightStart ~= nil, sim ~= nil end
 ns.LayoutTicks = LayoutTicks
+ns.LayoutButtons = LayoutButtons
+ns.SimBlocked = SimBlocked
 ns.StartSim = StartSim
 ns.Stop = function() Stop() end
 ns.MMSS = MMSS
@@ -708,6 +871,7 @@ SlashCmdList.CONSUMECLOCK = function(msg)
 	if cmd == "start" then
 		Start("manual")
 	elseif cmd == "sim" then
+		if SimBlocked() then return end
 		local manual = arg and arg:find("manual")
 		local speed = tonumber(arg and arg:match("[%d%.]+")) or 4
 		speed = math.max(1, math.min(20, speed))
@@ -722,6 +886,7 @@ SlashCmdList.CONSUMECLOCK = function(msg)
 			for i, r in ipairs(list) do Print(string.format("%d. %s, %s, %d use%s", i, r.name, MMSS(r.dur), #r.uses, #r.uses == 1 and "" or "s")) end
 			return
 		end
+		if SimBlocked() then return end
 		local speed = tonumber(arg:match("^%d+%s+([%d%.]+)")) or 8
 		speed = math.max(1, math.min(20, speed))
 		StartSim(speed, false, list[n])
@@ -732,7 +897,7 @@ SlashCmdList.CONSUMECLOCK = function(msg)
 		ns.ToggleConfig()
 	elseif cmd == "lock" then
 		db.locked = true; ns.ApplyLock()
-		Print("locked. Clicks pass through.")
+		Print("locked. Clicks pass through, except on the ready icons.")
 	elseif cmd == "unlock" then
 		db.locked = false; ns.ApplyLock(); Print("unlocked. Drag to move.")
 	elseif cmd == "sound" then

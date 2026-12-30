@@ -1,10 +1,12 @@
 # Consume Clock
 
-A side-scrolling timeline for boss fights. Icons for your consumes and buffs scroll toward a "now" line. When one arrives it is ready: it moves to the ready box, pulses, and plays a sound until you use it.
+A side-scrolling timeline for boss fights. Icons for your consumes and buffs scroll toward a "now" line. When one arrives it is ready: it moves to its own spot in the ready box, blinks, and plays a sound. Click it there to use it.
 
-Defaults: Inner Focus, Dark Sacrifice, Demonic/Dark Rune (Demonic first, since it is soulbound), and mana potion, each on its real cooldown. Use one early and the schedule runs from that use. Buffs to keep up (`kind = "buff"`) are also supported.
+Defaults, in priority order from left to right: mana potion, Demonic/Dark Rune (Demonic first, since it is soulbound), Inner Focus, and Dark Sacrifice, each on its real cooldown. Use one early and the schedule runs from that use. Buffs to keep up (`kind = "buff"`) are also supported.
 
 Shows only in dungeons and raids, and is hidden everywhere else (it also shows while the options window is open, so you can move it). Between bosses it sits idle and dimmed, with no blinking or sound. It starts on a boss pull inside the instance. World bosses don't start it. After each fight it prints one line with how many times you used each consume.
+
+A consume you have none of stays in its spot as a gray icon and never goes on the timeline. Each consume keeps a fixed spot, because the game does not let addons move clickable buttons in combat. The spots stay clickable even when they look empty and when the bar is locked. They are off during simulations and while the options window is open, so testing never spends a consume. Position, size and on/off changes made in combat apply when combat ends.
 
 `/cclock` opens the options window: lock and sound, timeline length, bar size and width, turn each consume on or off, set its first reminder and cooldown, and run simulations or replays.
 

@@ -189,7 +189,7 @@ local function RefreshEntries()
 		r.label:SetText(e.label)
 		r.icon:SetTexture(EntryTexture(e) or 134400)
 		r.check:SetChecked(not e.disabled)
-		r.check:SetScript("OnClick", function(self) e.disabled = not self:GetChecked() or nil end)
+		r.check:SetScript("OnClick", function(self) e.disabled = not self:GetChecked() or nil; ns.LayoutButtons() end)
 		r.first:SetText(tostring(e.first or 0))
 		local key = e.kind == "buff" and "warn" or "interval"
 		r.cd:SetText(tostring(e[key] or 0))
@@ -255,6 +255,7 @@ btnSim:SetPoint("TOPRIGHT", -PAD, -100)
 btnSim:SetText("Simulate fight")
 btnSim:SetScript("OnClick", function()
 	local db = ns.DB()
+	if ns.SimBlocked() then return end
 	ns.Stop()
 	ns.StartSim(db.simSpeed or 4, not db.simManual)
 end)
@@ -285,6 +286,7 @@ btnReplay:SetText("Replay pull")
 btnReplay:SetScript("OnClick", function()
 	local r = ConsumeClockReplays and ConsumeClockReplays[picked]
 	if not r then return end
+	if ns.SimBlocked() then return end
 	ns.Stop()
 	ns.StartSim(ns.DB().simSpeed or 8, false, r)
 	ns.Print("replaying " .. r.name .. ". Icons are used when you used them that night.")
