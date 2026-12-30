@@ -117,8 +117,9 @@ local fightStart       -- GetTime() of the pull, nil when not running
 local inEncounter = false
 local lastCast = {}    -- spell name -> GetTime() of the player's last cast
 local alerted = {}     -- entry index -> true once its ready alert played
-local idle = {}        -- entry index -> seconds spent ready but unused this fight
-local lastNow          -- Now() at the previous update, for idle time
+local uses = {}        -- entry index -> times used this fight
+local useSeen = {}     -- entry index -> when its latest counted use happened
+local wasReady = {}    -- entry index -> true if it was ready at the previous update
 local Stop             -- defined below; the update loop ends replays with it
 
 -- Simulator: a fake fight on its own sped-up clock. No boss needed and no
@@ -221,6 +222,26 @@ local function ReadyAt(e, now, i)
 	end
 	if fightStart then t = math.max(t, fightStart + (e.first or 0)) end
 	return t
+end
+
+-- Count uses during a fight. A cast we saw counts; so does a ready entry going
+-- on cooldown, in case the cast itself was unreadable. The two can arrive a
+-- moment apart, so anything within 3 seconds of a counted use is the same use.
+local function TrackUse(e, i, t, now)
+	local at
+	if sim then
+		if e.kind ~= "buff" then at = sim.used[i] end
+	else
+		at = LastUse(e)
+	end
+	if not (at and at >= fightStart and at ~= useSeen[i]) then
+		at = wasReady[i] and t and t > now and now or nil
+	end
+	if at and (not useSeen[i] or at - useSeen[i] > 3) then
+		uses[i] = (uses[i] or 0) + 1
+		useSeen[i] = at
+	end
+	wasReady[i] = t and t <= now or nil
 end
 
 local function EntryIcon(e)
@@ -424,18 +445,15 @@ local function Update(self, elapsed)
 		clock:SetText("|cff8c8c8cwaiting for a boss|r")
 	end
 
-	local dt = lastNow and math.max(0, now - lastNow) or 0
-	lastNow = now
-
 	-- Replay: apply the logged uses at their logged times.
 	if sim and sim.replay then
-		local uses = sim.replay.uses
-		while uses[sim.step] and uses[sim.step][1] <= now do
-			local label = uses[sim.step][2]
+		local log = sim.replay.uses
+		while log[sim.step] and log[sim.step][1] <= now do
+			local label = log[sim.step][2]
 			for i, e in ipairs(db.entries) do
 				if e.label == label or e.spell == label then
-					if e.kind == "buff" then sim.buffExp[i] = uses[sim.step][1] + (e.duration or 600)
-					else sim.used[i] = uses[sim.step][1] end
+					if e.kind == "buff" then sim.buffExp[i] = log[sim.step][1] + (e.duration or 600)
+					else sim.used[i] = log[sim.step][1] end
 				end
 			end
 			sim.step = sim.step + 1
@@ -448,6 +466,7 @@ local function Update(self, elapsed)
 	for i, e in ipairs(db.entries) do
 		local set = IconsFor(i)
 		local t = not e.disabled and ReadyAt(e, now, i) -- disabled entries are hidden
+		if fightStart and not e.disabled then TrackUse(e, i, t, now) end
 		local tex, have = EntryIcon(e)
 		local main = set.main
 		if main:IsMouseEnabled() ~= (sim ~= nil) then main:EnableMouse(sim ~= nil) end
@@ -463,7 +482,6 @@ local function Update(self, elapsed)
 			main.tex:SetDesaturated(not have)
 			main:ClearAllPoints()
 			if t <= now then
-				if fightStart then idle[i] = (idle[i] or 0) + dt end
 				-- Ready: park it in the ready box, blink the border, alert once.
 				readyCount = readyCount + 1
 				local slot = math.min(readyCount, READY_SLOTS)
@@ -536,8 +554,7 @@ local function Start(reason)
 	if sim then sim = nil; fightStart = nil end -- a real pull ends the simulator
 	if fightStart then return end
 	fightStart = GetTime()
-	wipe(idle)
-	lastNow = nil
+	wipe(uses); wipe(useSeen); wipe(wasReady)
 	wipe(alerted)
 	ns.UpdateVisibility()
 	if reason then Print("started (" .. reason .. ")") end
@@ -545,15 +562,20 @@ end
 
 local function MMSS(s) return string.format("%d:%02d", math.floor(s / 60), math.floor(s % 60)) end
 
--- After a fight: how long each entry sat ready but unused.
+-- After a fight: how many times each entry was used, on one chat line. Each
+-- entry has its own color, so no commas are needed. A zero is red.
+local SUMMARY_COLORS = { "ffd100", "66ccff", "c79cff", "7dff9a", "ffa64d", "ff9ad5" }
 local function Summary()
 	local parts = {}
 	for i, e in ipairs(db.entries) do
-		if (idle[i] or 0) >= 1 then parts[#parts + 1] = e.label .. " " .. MMSS(idle[i]) end
+		if not e.disabled then
+			local n = uses[i] or 0
+			parts[#parts + 1] = string.format("|cff%s%s|r |cff%s%d|r", SUMMARY_COLORS[#parts % #SUMMARY_COLORS + 1],
+				e.label, n > 0 and "ffffff" or "ff4040", n)
+		end
 	end
-	local len = Now() - fightStart
-	Print(string.format("%s fight %s. Ready but unused: %s", sim and (sim.replay and "Replayed" or "Simulated") or "Boss",
-		MMSS(len), #parts > 0 and table.concat(parts, ", ") or "nothing, nice"))
+	Print((sim and (sim.replay and "Replay " or "Sim ") or "") .. MMSS(Now() - fightStart) .. "  "
+		.. table.concat(parts, "  "))
 end
 
 local function StartSim(speed, auto, replay)
@@ -567,8 +589,7 @@ local function StartSim(speed, auto, replay)
 		if left and e.kind ~= "buff" then sim.used[i] = left - (e.interval or 120) end
 	end
 	wipe(alerted)
-	wipe(idle)
-	lastNow = nil
+	wipe(uses); wipe(useSeen); wipe(wasReady)
 	fightStart = 0
 	ns.UpdateVisibility()
 end
