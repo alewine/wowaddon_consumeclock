@@ -602,24 +602,6 @@ function Stop()
 	ns.UpdateVisibility()
 end
 
-local function IsBoss(unit)
-	local exists, friend = UnitExists(unit), UnitIsFriend("player", unit)
-	if not Readable(exists, friend) or not exists or friend then return false end
-	local class, level = UnitClassification(unit), UnitLevel(unit)
-	if not Readable(class, level) then return false end
-	return class == "worldboss" or level == -1
-end
-
-local function BossInCombat()
-	if IsBoss("target") or IsBoss("targettarget") or IsBoss("focus") then return true end
-	for i = 1, 5 do if IsBoss("boss" .. i) then return true end end
-	for i = 1, 40 do
-		local u = (IsInRaid() and "raid" or "party") .. i
-		if UnitExists(u) and IsBoss(u .. "target") then return true end
-	end
-	return false
-end
-
 ----------------------------------------------------------------------
 -- Events
 ----------------------------------------------------------------------
@@ -652,7 +634,6 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		ns.ApplyLock()
 		SafeRegister("ENCOUNTER_START")
 		SafeRegister("ENCOUNTER_END")
-		ev:RegisterEvent("PLAYER_REGEN_DISABLED")
 		ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 		ev:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 		ev:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -663,23 +644,16 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		if fightStart and not sim and not InGroupInstance() then Stop() end
 		ns.UpdateVisibility()
 	elseif event == "ENCOUNTER_START" then
+		-- The game's own boss-pull event is the only automatic start. Guessing
+		-- from targets started the clock on trash when someone targeted a boss.
 		local _, name = ...
 		if not InGroupInstance() then return end
 		inEncounter = true
 		Start(name)
 	elseif event == "ENCOUNTER_END" then
 		Stop()
-	elseif event == "PLAYER_REGEN_DISABLED" then
-		if sim then return end -- don't let trash pulls end a simulation
-		if not InGroupInstance() then return end -- world bosses don't count
-		-- Fallback for clients without encounter events: check for a boss
-		-- now and once more shortly after, when targets have settled.
-		if BossInCombat() then Start("boss pulled") else
-			C_Timer.After(1.5, function()
-				if UnitAffectingCombat("player") and BossInCombat() then Start("boss pulled") end
-			end)
-		end
 	elseif event == "PLAYER_REGEN_ENABLED" then
+		-- Ends a manual start. Boss fights end with ENCOUNTER_END.
 		if not inEncounter and not sim then Stop() end
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
 		local unit, _, spellID = ...
