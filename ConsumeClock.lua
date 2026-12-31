@@ -1,6 +1,6 @@
 -- Consume Clock: a side-scrolling timeline of consumes and buffs for boss fights.
--- Icons scroll right-to-left toward the "now" line. When one arrives, it is
--- ready: it moves into its spot in the ready box on the left, its border blinks
+-- Icons scroll left-to-right toward the "now" line. When one arrives, it is
+-- ready: it moves into its spot in the ready box on the right, its border blinks
 -- gold, and a sound plays. Click it there to use it.
 
 local ADDON, ns = ...
@@ -18,7 +18,7 @@ local ADDON, ns = ...
 -- first: seconds after the pull before the first reminder (skip opener pots).
 --        Using it sooner is fine: the schedule then runs from that use.
 -- interval: used to draw the ghost icons of later uses on the timeline.
--- Listed in priority order: the ready box shows them left to right.
+-- Listed in priority order: the ready box packs the ready ones right to left.
 local DEFAULT_ENTRIES = {
 	{ label = "Mana Potion",   kind = "item",  ids = { 22832, 13444, 13443 }, show = 13444, interval = 120, first = 60 }, -- Super / Major / Superior
 	-- Demonic Rune first: it is soulbound, so spend it before Dark Runes. The two
@@ -287,7 +287,7 @@ end
 -- icons, a narrow font, and big countdown numbers on the icons.
 local ICON = 32
 local READY_SLOTS = 4
-local READY_W = READY_SLOTS * (ICON + 4) + 2   -- ready box, left of the now line
+local READY_W = READY_SLOTS * (ICON + 4) + 2   -- ready box, right of the now line
 local TRACK_W = 380     -- set from db.width on load and by the width slider
 local HEIGHT = ICON + 8
 local GHOSTS = 2
@@ -341,8 +341,8 @@ outer:SetBackdropBorderColor(0.17, 0.17, 0.17, 1)
 
 local nowLine = frame:CreateTexture(nil, "ARTWORK")
 nowLine:SetColorTexture(1, 1, 1, 1)
-nowLine:SetPoint("TOPLEFT", frame, "TOPLEFT", READY_W, -1)
-nowLine:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", READY_W, 1)
+nowLine:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -READY_W, -1)
+nowLine:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -READY_W, 1)
 nowLine:SetWidth(1)
 
 -- Header above the bar: title (or simulator state) left, fight clock right.
@@ -353,7 +353,8 @@ local clock = Text(frame, 13)
 clock:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", -1, 3)
 clock:SetTextColor(0.9, 0.9, 0.9)
 
-local function TrackX(dt) -- left edge of an icon dt seconds from now
+-- Track positions are measured leftward from the right end of the bar.
+local function TrackX(dt) -- right edge of an icon dt seconds from now
 	return READY_W + 3 + dt / db.window * (TRACK_W - ICON - 7)
 end
 
@@ -379,10 +380,10 @@ local function LayoutTicks()
 		end
 		local x = TrackX(s) + ICON / 2
 		t.tex:ClearAllPoints()
-		t.tex:SetPoint("TOPLEFT", frame, "TOPLEFT", x, -1)
-		t.tex:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", x, 1)
+		t.tex:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -x, -1)
+		t.tex:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -x, 1)
 		t.tex:SetWidth(1); t.tex:Show()
-		t.label:ClearAllPoints(); t.label:SetPoint("TOP", frame, "BOTTOMLEFT", x, -3)
+		t.label:ClearAllPoints(); t.label:SetPoint("TOP", frame, "BOTTOMRIGHT", -x, -3)
 		t.label:SetText(string.format("%d:%02d", math.floor(s / 60), s % 60)); t.label:Show()
 	end
 end
@@ -407,10 +408,10 @@ local function MakeIcon(parent)
 	return b
 end
 
--- Put icons on the timeline. list = { { icon =, x = left edge, i = entry index } }.
+-- Put icons on the timeline. list = { { icon =, x = distance from the right end, i = entry index } }.
 -- Icons that would overlap are fanned like a hand of cards: the soonest (or, at
 -- the same time, the higher priority) in front, the rest peeking out behind it
--- to the right and a little higher. level = frame level of the front card.
+-- to the left and a little higher. level = frame level of the front card.
 local FAN_X, FAN_Y = 11, 3
 local function PlaceOnTrack(list, level)
 	table.sort(list, function(a, b)
@@ -431,13 +432,13 @@ local function PlaceOnTrack(list, level)
 			local y = (k - (first + last) / 2) * FAN_Y
 			l.icon:SetFrameLevel(math.max(level - 3, level - (k - first)))
 			l.icon:ClearAllPoints()
-			l.icon:SetPoint("LEFT", frame, "LEFT", l.x, math.max(-3, math.min(3, y)))
+			l.icon:SetPoint("RIGHT", frame, "RIGHT", -l.x, math.max(-3, math.min(3, y)))
 		end
 		first = last + 1
 	end
 end
 
--- "Coming later": a small icon just past the right end of the bar for an
+-- "Coming later": a small icon just past the left end of the bar for an
 -- entry that is on its way but beyond the timeline, with the time left.
 local MINI = 18
 local function MakeMini(parent)
@@ -449,7 +450,7 @@ local function MakeMini(parent)
 	b.tex:SetPoint("BOTTOMRIGHT", -1, 1)
 	b.tex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 	b.text = Text(b, 11)
-	b.text:SetPoint("LEFT", b, "RIGHT", 2, 0)
+	b.text:SetPoint("RIGHT", b, "LEFT", -2, 0)
 	b.text:SetTextColor(0.75, 0.75, 0.75)
 	b:Hide()
 	return b
@@ -475,10 +476,18 @@ end
 ----------------------------------------------------------------------
 -- Click to use
 ----------------------------------------------------------------------
--- An invisible secure button sits over each spot in the ready box. Addons can't
--- move or change these in combat, so every entry keeps one fixed spot.
-local slots = {}       -- entry index -> its spot in the ready box
-local buttons = {}     -- spot -> secure button
+-- Each entry has its own invisible secure button, and the buttons move: ready
+-- entries pack against the right end of the bar in priority order, then the ones
+-- on cooldown (soonest first), then any you have run out of.
+-- Out of combat this file moves them, from the real cooldowns. In combat only
+-- Blizzard's restricted code may, and it can't read cooldowns. So the snippets
+-- below keep their own countdowns: a click starts one, and when it runs out the
+-- entry moves back to its place. Icons sit on their own button, so a click
+-- always uses the icon you see.
+local slots = {}       -- entry index -> its button number
+local place = {}       -- entry index -> its spot out of combat; 1 is rightmost
+local buttons = {}     -- button number -> secure button
+local driver           -- secure header that owns the countdowns
 local layoutPending = false -- a change was asked for in combat; apply it after
 
 -- True in combat, and remembers to apply the change when combat ends.
@@ -496,40 +505,200 @@ local function UseMacro(e)
 	return table.concat(lines, "\n")
 end
 
-local function SlotX(slot) return 4 + (slot - 1) * (ICON + 4) end
+-- Offset from the right end of the bar; slot 1 (top priority) is rightmost.
+-- Offset from the right end of the bar; spot 1 is rightmost.
+local function SlotX(slot) return -4 - (slot - 1) * (ICON + 4) end
+
+-- Sort key for a spot: ready by priority, then on cooldown by time left, then out.
+local function Score(k, rem, out)
+	if out then return 3e6 + k end
+	if rem > 0 then return 1e6 + rem * 100 + k end
+	return k
+end
+
+-- Restricted snippets. They may not define functions or use tables, not even in
+-- a comment. Driver attributes, per button k: rem<k> = seconds until ready,
+-- since<k> = seconds since its last click, early<k> = only waiting for its first
+-- reminder, int<k> = cooldown, stock<k> = how many are left (nil = no limit).
+local SNIPPET_LAYOUT = string.format([[
+	local n = self:GetAttribute("n") or 0
+	for k = 1, n do
+		local spot = 1
+		local score
+		for pass = 0, n do
+			local j = pass == 0 and k or pass
+			local rem = self:GetAttribute("rem" .. j) or 0
+			local v = j
+			if self:GetAttribute("stock" .. j) == 0 then v = 3000000 + j
+			elseif rem > 0 then v = 1000000 + rem * 100 + j end
+			if pass == 0 then score = v
+			elseif v < score or (v == score and j < k) then spot = spot + 1 end
+		end
+		local b = self:GetFrameRef("b" .. k)
+		b:ClearAllPoints()
+		b:SetPoint("RIGHT", "$parent", "RIGHT", -4 - (spot - 1) * %d, 0)
+	end
+]], ICON + 4)
+
+-- Runs about 5 times a second in combat: the state driver keeps setting the
+-- state to 1, and this sets it back. A modifier key press causes an extra, early
+-- run, so that one counts as half.
+local SNIPPET_TICK = [[
+	if newstate ~= 1 then return end
+	self:SetAttribute("state-tick", -1)
+	local dt = self:GetAttribute("dt") or 0.2
+	local mods = IsModifierKeyDown() and 1 or 0
+	if mods ~= self:GetAttribute("mods") then
+		self:SetAttribute("mods", mods)
+		dt = dt / 2
+	end
+	self:SetAttribute("lock", max(0, (self:GetAttribute("lock") or 0) - dt))
+	local changed = false
+	for k = 1, self:GetAttribute("n") or 0 do
+		local rem = self:GetAttribute("rem" .. k) or 0
+		self:SetAttribute("since" .. k, (self:GetAttribute("since" .. k) or 999) + dt)
+		if rem > 0 then
+			rem = max(0, rem - dt)
+			self:SetAttribute("rem" .. k, rem)
+			if rem == 0 then changed = true end
+		end
+	end
+	if changed then self:RunAttribute("layout") end
+]]
+
+-- Before a click. The short lock stops a double click from also using the entry
+-- that just slid under the mouse. A second click within 10 seconds means the
+-- first one failed, so it restarts the countdown without spending stock again.
+local SNIPPET_CLICK = [[
+	if not PlayerInCombat() then return end
+	if (control:GetAttribute("lock") or 0) > 0 then return false end
+	local k = self:GetAttribute("entry")
+	local waiting = (control:GetAttribute("rem" .. k) or 0) > 0 and not control:GetAttribute("early" .. k)
+	if waiting and (control:GetAttribute("since" .. k) or 999) >= 10 then return end
+	local stock = control:GetAttribute("stock" .. k)
+	if stock and stock > 0 and not waiting then control:SetAttribute("stock" .. k, stock - 1) end
+	control:SetAttribute("rem" .. k, (control:GetAttribute("int" .. k) or 120) + 1)
+	control:SetAttribute("since" .. k, 0)
+	control:SetAttribute("early" .. k, nil)
+	control:SetAttribute("lock", 0.6)
+	control:RunAttribute("layout")
+]]
+
+-- The driver fires on the first frame past 0.2 seconds, so its real pace depends
+-- on the frame rate. This copies its timer to measure that pace.
+local tickLeft, tickAge, tickAvg = 0.2, 0, nil
+local function MeasureTick(elapsed)
+	tickLeft, tickAge = tickLeft - elapsed, tickAge + elapsed
+	if tickLeft > 0 then return end
+	if tickAge < 0.4 then tickAvg = tickAvg and tickAvg + (tickAge - tickAvg) * 0.05 or tickAge end
+	tickLeft, tickAge = 0.2, 0
+end
+
+local function MakeDriver()
+	driver = CreateFrame("Frame", "ConsumeClockDriver", UIParent, "SecureHandlerStateTemplate")
+	driver:SetAttribute("layout", SNIPPET_LAYOUT)
+	driver:SetAttribute("_onstate-tick", SNIPPET_TICK)
+	RegisterStateDriver(driver, "tick", "[combat] 1; 0")
+end
+
+-- How many you have across all of an entry's items; nil if there is no limit.
+local function Stock(e)
+	if e.kind ~= "item" then return nil end
+	local total = 0
+	for _, id in ipairs(e.ids) do
+		local n = GetItemCountF(id)
+		if IsSecret(n) then return nil end
+		total = total + (n or 0)
+	end
+	return total
+end
+
+-- Work out every entry's spot from its real state, and move the buttons to match
+-- when the game allows it.
+local function Arrange(now)
+	local score = {}
+	for i, e in ipairs(db.entries) do
+		if slots[i] then
+			local t = ReadyAt(e, now, i)
+			local _, have = EntryIcon(e)
+			score[i] = Score(i, t and math.max(0, t - now) or 9999, not have)
+		end
+	end
+	for i, v in pairs(score) do
+		local spot = 1
+		for j, w in pairs(score) do
+			if w < v or (w == v and j < i) then spot = spot + 1 end
+		end
+		place[i] = spot
+		local b = buttons[slots[i]]
+		if b and b.spot ~= spot and not InCombatLockdown() then
+			b.spot = spot
+			b:ClearAllPoints()
+			b:SetPoint("RIGHT", frame, "RIGHT", SlotX(spot), 0)
+		end
+	end
+end
+
+-- Put a ready (or used up) icon in its spot. In combat that is wherever the
+-- secure code has moved the button.
+local function Park(icon, i)
+	icon:ClearAllPoints()
+	local b = buttons[slots[i]]
+	if b and InCombatLockdown() and not sim then icon:SetPoint("CENTER", b, "CENTER", 0, 0)
+	else icon:SetPoint("RIGHT", frame, "RIGHT", SlotX(place[i] or READY_SLOTS), 0) end
+end
 
 local function LayoutButtons(combatStarting)
 	if not db or Deferred() then return end
+	if not driver then MakeDriver() end
 	-- Off during a simulation and while the options are open, so a click there
 	-- never spends a real consume.
 	local live = not sim and (not configOpen or (combatStarting and InGroupInstance()))
-	wipe(slots)
+	wipe(slots); wipe(place)
+	local now = Now()
 	local n = 0
 	for i, e in ipairs(db.entries) do
-		if not e.disabled then
+		if not e.disabled and n < READY_SLOTS then
 			n = n + 1
-			slots[i] = math.min(n, READY_SLOTS)
-			if n <= READY_SLOTS then
-				local b = buttons[n]
-				if not b then
-					b = CreateFrame("Button", "ConsumeClockButton" .. n, frame, "SecureActionButtonTemplate")
-					b:SetSize(ICON, ICON)
-					b:SetPoint("LEFT", frame, "LEFT", SlotX(n), 0)
-					b:SetFrameLevel(frame:GetFrameLevel() + 10)
-					b:RegisterForClicks("LeftButtonUp")
-					b:SetAttribute("useOnKeyDown", false)
-					b:SetAttribute("type", "macro")
-					b.hover = b:CreateTexture(nil, "HIGHLIGHT")
-					b.hover:SetAllPoints()
-					b.hover:SetColorTexture(1, 1, 1, 0.25)
-					buttons[n] = b
-				end
-				b:SetAttribute("macrotext", UseMacro(e))
-				if live then b:Show() else b:Hide() end
+			slots[i] = n
+			local b = buttons[n]
+			if not b then
+				b = CreateFrame("Button", "ConsumeClockButton" .. n, frame, "SecureActionButtonTemplate")
+				b:SetSize(ICON, ICON)
+				b:SetFrameLevel(frame:GetFrameLevel() + 10)
+				b:RegisterForClicks("LeftButtonUp")
+				b:SetAttribute("useOnKeyDown", false)
+				b:SetAttribute("type", "macro")
+				b:SetAttribute("entry", n)
+				b.hover = b:CreateTexture(nil, "HIGHLIGHT")
+				b.hover:SetAllPoints()
+				b.hover:SetColorTexture(1, 1, 1, 0.25)
+				SecureHandlerSetFrameRef(driver, "b" .. n, b)
+				SecureHandlerWrapScript(b, "OnClick", driver, SNIPPET_CLICK)
+				buttons[n] = b
 			end
+			b.spot = nil -- combat may have moved it; Arrange puts it back
+			b:SetAttribute("macrotext", UseMacro(e))
+			if live then b:Show() else b:Hide() end
+
+			-- Start the countdowns from the real cooldowns.
+			local first = (fightStart or now) + (e.first or 0)
+			local t = ReadyAt(e, now, i) or now + 9999
+			local early = first > now and first >= t
+			driver:SetAttribute("rem" .. n, math.max(0, math.max(t, first) - now))
+			driver:SetAttribute("early" .. n, early or nil)
+			driver:SetAttribute("since" .. n, 999)
+			driver:SetAttribute("int" .. n, e.interval or math.max(1, (e.duration or 600) - (e.warn or 30)))
+			driver:SetAttribute("stock" .. n, Stock(e))
 		end
 	end
 	for k = n + 1, #buttons do buttons[k]:Hide() end
+	driver:SetAttribute("n", n)
+	driver:SetAttribute("lock", 0)
+	driver:SetAttribute("mods", IsModifierKeyDown() and 1 or 0)
+	driver:SetAttribute("dt", tickAvg or 0.2 + 0.5 / math.max(20, GetFramerate() or 60))
+	Arrange(now)
+	if combatStarting then SecureHandlerExecute(driver, [[self:RunAttribute("layout")]]) end
 end
 
 ----------------------------------------------------------------------
@@ -571,6 +740,7 @@ local function Update(self, elapsed)
 		end
 	end
 
+	if sim or not InCombatLockdown() then Arrange(now) end
 	local coming, ghosts = {}, {} -- icons to place on the timeline
 	local later = {}   -- entries past the timeline: { set =, t =, tex = }
 	local blinkOn = math.floor(GetTime() / 0.45) % 2 == 0 -- ready border blink
@@ -585,12 +755,11 @@ local function Update(self, elapsed)
 		set.mini:Hide()
 
 		if t and not have then
-			-- None in your bags: a gray icon in its spot, with no timeline,
+			-- None in your bags: a gray icon after the others, with no timeline,
 			-- blink or sound.
 			main.tex:SetTexture(tex or 134400)
 			main.tex:SetDesaturated(true)
-			main:ClearAllPoints()
-			main:SetPoint("LEFT", frame, "LEFT", SlotX(slots[i] or READY_SLOTS), 0)
+			Park(main, i)
 			main:SetAlpha(0.6)
 			main:SetBackdropBorderColor(0, 0, 0, 1)
 			main.text:SetText("")
@@ -605,8 +774,7 @@ local function Update(self, elapsed)
 			main.tex:SetDesaturated(false)
 			if t <= now then
 				-- Ready: park it in its spot, blink the border, alert once.
-				main:ClearAllPoints()
-				main:SetPoint("LEFT", frame, "LEFT", SlotX(slots[i] or READY_SLOTS), 0)
+				Park(main, i)
 				main:SetAlpha(fightStart and 1 or 0.6)
 				if blinkOn and fightStart then main:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1)
 				else main:SetBackdropBorderColor(0, 0, 0, 1) end
@@ -652,7 +820,7 @@ local function Update(self, elapsed)
 	PlaceOnTrack(coming, frame:GetFrameLevel() + 9)
 	PlaceOnTrack(ghosts, frame:GetFrameLevel() + 5)
 
-	-- Coming later: soonest at the top, stacked down the right end of the bar.
+	-- Coming later: soonest at the top, stacked down the left end of the bar.
 	table.sort(later, function(a, b) return a.t < b.t end)
 	for k, l in ipairs(later) do
 		local m = l.set.mini
@@ -660,12 +828,13 @@ local function Update(self, elapsed)
 		m.tex:SetTexture(l.tex or 134400)
 		m.text:SetText(Later(l.t - now))
 		m:ClearAllPoints()
-		if row == 0 then m:SetPoint("TOPLEFT", frame, "TOPRIGHT", 4 + col * 52, 0)
-		else m:SetPoint("BOTTOMLEFT", frame, "BOTTOMRIGHT", 4 + col * 52, 0) end
+		if row == 0 then m:SetPoint("TOPRIGHT", frame, "TOPLEFT", -4 - col * 52, 0)
+		else m:SetPoint("BOTTOMRIGHT", frame, "BOTTOMLEFT", -4 - col * 52, 0) end
 		m:Show()
 	end
 end
 frame:SetScript("OnUpdate", function(self, elapsed)
+	MeasureTick(elapsed)
 	Update(self, elapsed)
 	if sim and sim.replay and Now() >= sim.replay.dur then Stop() end
 end)
@@ -797,10 +966,8 @@ ev:SetScript("OnEvent", function(self, event, ...)
 		-- Last moment the bar can change. In an instance, end any simulation so
 		-- the buttons are ready for the fight.
 		EndDrag()
-		if InGroupInstance() then
-			if sim then Stop() end
-			LayoutButtons(true)
-		end
+		if InGroupInstance() and sim then Stop() end
+		LayoutButtons(true)
 	elseif event == "PLAYER_REGEN_ENABLED" then
 		if layoutPending then
 			layoutPending = false
